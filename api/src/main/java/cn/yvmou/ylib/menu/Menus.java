@@ -186,6 +186,16 @@ public final class Menus {
     }
 
     /**
+     * 注入按玩家实体线程的「下一 tick 执行」实现（Folia / Canvas 强推荐）。
+     * <pre>{@code
+     * Menus.entityScheduler((player, task) -> ylib.getScheduler().runLater(player, task, 1L));
+     * }</pre>
+     */
+    public static void entityScheduler(java.util.function.BiConsumer<Player, Runnable> entityNextTick) {
+        cn.yvmou.ylib.menu.internal.MenuScheduler.registerEntity(entityNextTick);
+    }
+
+    /**
      * 登记 yml 里 {@code actions} 的宿主实现（发消息 / 执行命令 / 开另一个菜单）。
      * <p>
      * 只用了 message / close / refresh / next_page / prev_page 这类内置动作的宿主可以不登记，

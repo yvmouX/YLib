@@ -18,6 +18,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
+import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
@@ -31,6 +32,10 @@ import org.bukkit.inventory.InventoryView;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -212,19 +217,34 @@ public final class MenuRegistry implements Listener {
         return reloaded;
     }
 
-    /** 把开着旧定义的界面切到新定义上；大小不一致的留着不动并提示重开。 */
+    /** 把开着旧定义的界面切到新定义上；大小不一致的留着不动并提示重开（Folia 下走玩家实体线程）。 */
     private static void reattach(MenuDefinition previous, MenuDefinition replacement) {
         if (previous == replacement) {
             return;
         }
-        for (MenuView view : VIEWS.values()) {
+        Plugin owner = PLUGINS.get(replacement);
+        for (MenuView view : new ArrayList<MenuView>(VIEWS.values())) {
             if (view.definition() != previous) {
                 continue;
             }
-            if (!view.reuse(replacement)) {
-                MenuLog.warn(replacement.key() + " 的布局行数变了（容器大小 " + previous.size()
-                        + " → " + replacement.size() + "）：已经开着的那个界面只能关掉重开，"
-                        + "它的容器大小在打开时就定稿了");
+            Player viewer = view.viewer();
+            Runnable task = new Runnable() {
+                @Override
+                public void run() {
+                    if (view.definition() != previous) {
+                        return;
+                    }
+                    if (!view.reuse(replacement)) {
+                        MenuLog.warn(replacement.key() + " 的布局行数变了（容器大小 " + previous.size()
+                                + " → " + replacement.size() + "）：已经开着的那个界面只能关掉重开，"
+                                + "它的容器大小在打开时就定稿了");
+                    }
+                }
+            };
+            if (MenuScheduler.injected() && viewer != null) {
+                MenuScheduler.runNextTick(owner, viewer, task);
+            } else {
+                task.run();
             }
         }
     }
@@ -354,6 +374,7 @@ public final class MenuRegistry implements Listener {
         VIEWS.clear();
         PLUGINS.clear();
         MenuSession.clear();
+        MenuScheduler.reset();
     }
 
     // ---------- 事件 ----------
@@ -446,7 +467,7 @@ public final class MenuRegistry implements Listener {
         if (view == null) {
             return;
         }
-        Inventory top = event.getView().getTopInventory();
+        Inventory top = topInventoryOf(event.getView());
         boolean inMenu = event.getClickedInventory() == top;
         ClickType clickType = ClickType.of(event.getClick());
 
@@ -523,8 +544,9 @@ public final class MenuRegistry implements Listener {
                 return event.getCursor() != null && !event.getCursor().getType().isAir();
             case READ_ONLY:
             default:
-                // 菜单区一律拦；玩家背包里的普通点击放行（shift 点击会把物品塞进菜单，必须拦）
-                return inMenu || event.isShiftClick();
+                // 菜单区一律拦；玩家背包里的 Shift 移入与双击吸取（COLLECT_TO_CURSOR）也必须拦，防止吸出菜单假物品
+                return inMenu || event.isShiftClick()
+                        || event.getAction() == InventoryAction.COLLECT_TO_CURSOR;
         }
     }
 
@@ -635,12 +657,45 @@ public final class MenuRegistry implements Listener {
         return inventory != null && inventory.getHolder() instanceof MenuView;
     }
 
-    /** 认出视图归属的菜单；不是本库的容器返回 {@code null}。 */
-    static MenuView viewOf(InventoryView view) {
+    /**
+     * 跨版本获取 {@link InventoryView#getTopInventory()}。
+     * <p>
+     * MC 1.20.4 及之前 {@code InventoryView} 是抽象类（{@code invokevirtual}），
+     * MC 1.21+ 改为接口（{@code invokeinterface}）。以 1.20.4 编译的库在声明
+     * {@code api-version: '1.21'} 的插件或 1.21+ 测试环境中直接虚调用会抛出
+     * {@link IncompatibleClassChangeError}；经由运行期解析的 {@link MethodHandle}
+     * 自动适配类与接口两种字节码形态且可被 JIT 内联。
+     */
+    private static final MethodHandle VIEW_GET_TOP_INVENTORY = resolveViewGetTopInventory();
+
+    private static MethodHandle resolveViewGetTopInventory() {
+        try {
+            Method method = InventoryView.class.getMethod("getTopInventory");
+            return MethodHandles.publicLookup()
+                    .unreflect(method)
+                    .asType(MethodType.methodType(Inventory.class, Object.class));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    static Inventory topInventoryOf(InventoryView view) {
         if (view == null) {
             return null;
         }
-        Inventory top = view.getTopInventory();
+        if (VIEW_GET_TOP_INVENTORY != null) {
+            try {
+                return (Inventory) VIEW_GET_TOP_INVENTORY.invokeExact((Object) view);
+            } catch (Throwable ex) {
+                throw new IllegalStateException("Failed to invoke InventoryView#getTopInventory", ex);
+            }
+        }
+        return view.getTopInventory();
+    }
+
+    /** 认出视图归属的菜单；不是本库的容器返回 {@code null}。 */
+    static MenuView viewOf(InventoryView view) {
+        Inventory top = topInventoryOf(view);
         if (top == null) {
             return null;
         }

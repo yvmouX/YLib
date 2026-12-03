@@ -39,10 +39,10 @@ public enum ClickKind {
             return UNKNOWN;
         }
         String name = type.name();
-        if ("LEFT".equals(name)) {
+        if ("LEFT".equals(name) || "SHIFT_LEFT".equals(name)) {
             return LEFT;
         }
-        if ("RIGHT".equals(name)) {
+        if ("RIGHT".equals(name) || "SHIFT_RIGHT".equals(name)) {
             return RIGHT;
         }
         if ("MIDDLE".equals(name)) {

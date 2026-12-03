@@ -51,8 +51,16 @@ public class YLib {
 
     @NotNull
     public static YLib init(@NotNull JavaPlugin plugin) throws YLibException {
+        return init(plugin, null);
+    }
+
+    /**
+     * 初始化 YLib，并可选覆盖调度器实现（便于单元测试或 MockBukkit / Folia 模拟环境注入）。
+     */
+    @NotNull
+    public static YLib init(@NotNull JavaPlugin plugin, @Nullable UniversalScheduler schedulerOverride) throws YLibException {
         if (instance == null) {
-            instance = new YLib(plugin);
+            instance = new YLib(plugin, schedulerOverride);
             return instance;
         }
         // YLib 是单例且服务都绑定在首个初始化它的插件上，
@@ -61,7 +69,18 @@ public class YLib {
             throw new YLibException("YLib has already been initialized by another plugin: "
                     + instance.plugin.getName());
         }
+        if (schedulerOverride != null) {
+            instance.universalScheduler = schedulerOverride;
+        }
         return instance;
+    }
+
+    /**
+     * 释放 YLib 静态单例引用。
+     * 建议在插件 {@code onDisable} 清理收尾或单元测试 {@code @AfterEach} 隔离环境时调用。
+     */
+    public static void shutdown() {
+        instance = null;
     }
 
     // Plugin instance
@@ -76,19 +95,29 @@ public class YLib {
     private volatile Database database;
     private YLibServices services;
 
-    private YLib(@NotNull JavaPlugin plugin) throws YLibException {
+    private YLib(@NotNull JavaPlugin plugin, @Nullable UniversalScheduler schedulerOverride) throws YLibException {
         this.plugin = plugin;
-        serverType = ServerType.detectServerType();
+        this.serverType = ServerType.detectServerType();
+        this.universalScheduler = schedulerOverride;
 
         initializePluginInfo();
         initializeServices();
     }
 
+    /** 显式替换调度器（主要用于测试注入或自定义调度器封装）。 */
+    public void setScheduler(@NotNull UniversalScheduler scheduler) {
+        if (scheduler == null) {
+            throw new IllegalArgumentException("scheduler must not be null");
+        }
+        this.universalScheduler = scheduler;
+    }
+
     @NotNull
     public UniversalScheduler getScheduler() {
         if (universalScheduler == null) {
+            ServerType effectiveType = serverType == ServerType.UNKNOWN ? ServerType.SPIGOT : serverType;
             String implSimpleName;
-            switch (serverType) {
+            switch (effectiveType) {
                 case CANVAS:
                     implSimpleName = "CanvasSchedulerProvider";
                     break;
@@ -114,7 +143,7 @@ public class YLib {
                 while (it.hasNext()) {
                     try {
                         UniversalSchedulerProvider provider = it.next();
-                        if (provider.getServerType() == serverType) {
+                        if (provider.getServerType() == effectiveType) {
                             universalScheduler = provider.create(plugin);
                             break;
                         }

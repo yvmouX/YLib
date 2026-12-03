@@ -12,7 +12,7 @@ dependencies {
 
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
     // 假一个调度器来钉住「回调一律回主线程」这条契约（单测里装不上真调度器）；测试期依赖，不落进产物
-    testImplementation("org.mockito:mockito-core:5.8.0")
+    testImplementation("org.mockito:mockito-core:5.25.0")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 
     // 刻意没有 project(":core")，这是本模块成立的前提，不要加：

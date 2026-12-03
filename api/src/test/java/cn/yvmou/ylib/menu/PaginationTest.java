@@ -368,13 +368,12 @@ class PaginationTest {
         assertEquals(ClickKind.SWAP_OFFHAND, ClickType.of(org.bukkit.event.inventory.ClickType.SWAP_OFFHAND).kind());
         assertEquals(ClickKind.DOUBLE_CLICK, ClickType.of(org.bukkit.event.inventory.ClickType.DOUBLE_CLICK).kind());
 
-        // Bukkit 的 ClickType 里**没有** SHIFT_LEFT 这种常量：Shift 由 isShiftClick() 表达。
-        // 这正是本库把「键位」与「修饰键」分成两个维度的原因——组合类型由本库自己拼出来
         assertFalse(ClickType.of(org.bukkit.event.inventory.ClickType.LEFT).shift());
         assertFalse(ClickType.of(org.bukkit.event.inventory.ClickType.LEFT).control());
-        assertEquals(ClickKind.UNKNOWN, ClickType.of(org.bukkit.event.inventory.ClickType.SHIFT_LEFT).kind(),
-                "Bukkit 没有这个常量时应当走兜底，而不是抛");
-        assertEquals(ClickType.SHIFT_LEFT, new ClickType(ClickKind.LEFT, true, false));
+        assertEquals(ClickKind.LEFT, ClickType.of(org.bukkit.event.inventory.ClickType.SHIFT_LEFT).kind());
+        assertTrue(ClickType.of(org.bukkit.event.inventory.ClickType.SHIFT_LEFT).shift());
+        assertEquals(ClickType.SHIFT_LEFT, ClickType.of(org.bukkit.event.inventory.ClickType.SHIFT_LEFT));
+        assertEquals(ClickType.SHIFT_RIGHT, ClickType.of(org.bukkit.event.inventory.ClickType.SHIFT_RIGHT));
 
         // CONTROL_DROP：键位是丢弃，但修饰键维度单独标出来（破坏力不同）
         ClickType controlDrop = ClickType.of(org.bukkit.event.inventory.ClickType.CONTROL_DROP);

@@ -217,14 +217,31 @@ public class CommandManagerImpl implements CommandManager {
     }
 
     private CommandMap getCommandMap() {
+        // 1. 优先调用 Paper / Folia / MockBukkit 提供的公共 Server#getCommandMap()
         try {
-            Field commandMapField = Bukkit.getPluginManager().getClass().getDeclaredField("commandMap");
-            commandMapField.setAccessible(true);
-            return (CommandMap) commandMapField.get(Bukkit.getPluginManager());
-        } catch (NoSuchFieldException | IllegalAccessException ex) {
-            logger.error("Error occurred while getting CommandMap: {}", ex.getMessage(), ex);
-            return null;
+            Object map = Bukkit.getServer().getClass().getMethod("getCommandMap").invoke(Bukkit.getServer());
+            if (map instanceof CommandMap) {
+                return (CommandMap) map;
+            }
+        } catch (ReflectiveOperationException ignored) {
+            // Spigot 环境无此公开方法，回退字段反射
         }
+        // 2. 回退：沿 PluginManager 继承链查找 commandMap 字段
+        Class<?> clazz = Bukkit.getPluginManager().getClass();
+        while (clazz != null) {
+            try {
+                Field commandMapField = clazz.getDeclaredField("commandMap");
+                commandMapField.setAccessible(true);
+                return (CommandMap) commandMapField.get(Bukkit.getPluginManager());
+            } catch (NoSuchFieldException ignored) {
+                clazz = clazz.getSuperclass();
+            } catch (IllegalAccessException ex) {
+                logger.error("Error occurred while getting CommandMap: {}", ex.getMessage(), ex);
+                return null;
+            }
+        }
+        logger.error("Error occurred while getting CommandMap: commandMap not found on Server or PluginManager");
+        return null;
     }
 
     /**

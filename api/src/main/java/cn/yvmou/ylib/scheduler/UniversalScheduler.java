@@ -1,6 +1,7 @@
 package cn.yvmou.ylib.scheduler;
 
 import org.bukkit.Location;
+import org.bukkit.World;
 import org.bukkit.entity.Entity;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.NotNull;
@@ -19,6 +20,31 @@ public interface UniversalScheduler {
      * @return boolean 如果是Folia服务器返回true
      */
     boolean isFolia();
+
+    /**
+     * 检查当前线程是否拥有指定位置所在的区域（非 Folia 端等价于主线程检查）。
+     *
+     * @param location 位置
+     * @return 当前线程是否可安全同步访问该位置
+     */
+    boolean isOwnedByCurrentRegion(@NotNull Location location);
+
+    /**
+     * 检查当前线程是否拥有指定区块所在的区域（非 Folia 端等价于主线程检查）。
+     *
+     * @param world  世界
+     * @param chunkX 区块 X
+     * @param chunkZ 区块 Z
+     * @return 当前线程是否可安全同步访问该区块
+     */
+    boolean isOwnedByCurrentRegion(@NotNull World world, int chunkX, int chunkZ);
+
+    /**
+     * 检查当前线程是否为全局 tick 线程（非 Folia 端等价于主线程检查）。
+     *
+     * @return 是否在全局线程
+     */
+    boolean isGlobalTickThread();
 
     /**
      * 运行同步任务

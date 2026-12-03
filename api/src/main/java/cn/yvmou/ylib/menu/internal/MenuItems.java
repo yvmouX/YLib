@@ -72,6 +72,26 @@ public final class MenuItems {
         return stack;
     }
 
+    /** 在成品物品克隆体上覆盖显示名与 lore（为 {@code null} 的部分保持原样）。 */
+    public static ItemStack decorate(ItemStack source, String name, List<String> lore) {
+        ItemStack copy = source == null ? new ItemStack(Material.PAPER) : source.clone();
+        if (name == null && (lore == null || lore.isEmpty())) {
+            return copy;
+        }
+        ItemMeta meta = copy.getItemMeta();
+        if (meta == null) {
+            return copy;
+        }
+        if (name != null) {
+            applyName(meta, name);
+        }
+        if (lore != null && !lore.isEmpty()) {
+            applyLore(meta, split(lore));
+        }
+        copy.setItemMeta(meta);
+        return copy;
+    }
+
     /** 给一个成品物品套上光效（附魔 + 隐藏附魔行），返回**克隆**，不改原物品。 */
     public static ItemStack glow(ItemStack source) {
         ItemStack copy = source == null ? new ItemStack(Material.PAPER) : source.clone();

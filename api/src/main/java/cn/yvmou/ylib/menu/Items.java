@@ -46,6 +46,9 @@ public final class Items {
     /** 直接接管的成品物品；其余路径造出来的是 {@code null}。 */
     private final ItemStack stack;
 
+    /** 动态成品物品：每次渲染按当前上下文构造一个成品 {@link ItemStack}（适配 CraftEngine 等外部自定义物品）。 */
+    private final java.util.function.Function<MenuContext, ItemStack> stackSource;
+
     /** yml 里写的材质名；只有 {@link #of(String)} 造的才有。 */
     private final String configName;
 
@@ -58,10 +61,12 @@ public final class Items {
     private Consumer<ItemMeta> metaMutator;
 
     private Items(Material material, java.util.function.Function<MenuContext, Material> materialSource,
-                  ItemStack stack, String configName) {
+                  ItemStack stack, java.util.function.Function<MenuContext, ItemStack> stackSource,
+                  String configName) {
         this.material = material;
         this.materialSource = materialSource;
         this.stack = stack;
+        this.stackSource = stackSource;
         this.configName = configName;
     }
 
@@ -70,7 +75,7 @@ public final class Items {
         if (material == null) {
             throw new MenuConfigException("物品材质是 null：界面里摆了这一格，就得给它一个材质");
         }
-        return new Builder(new Items(material, null, null, null));
+        return new Builder(new Items(material, null, null, null, null));
     }
 
     /**
@@ -85,7 +90,7 @@ public final class Items {
         if (material == null) {
             throw new MenuConfigException("未知材质 '" + configName + "'" + suggest(configName));
         }
-        return new Builder(new Items(material, null, null, configName));
+        return new Builder(new Items(material, null, null, null, configName));
     }
 
     /** 直接接管一个成品物品（带 NBT / 组件的外部物品）；{@code null} 会被拒绝。 */
@@ -93,7 +98,18 @@ public final class Items {
         if (stack == null) {
             throw new MenuConfigException("物品是 null：要留空请用 fillEmpty，而不是 of(null)");
         }
-        return new Builder(new Items(null, null, stack.clone(), null));
+        return new Builder(new Items(null, null, stack.clone(), null, null));
+    }
+
+    /**
+     * 动态成品物品：每次渲染按当前上下文构造成品 {@link ItemStack}（例如 CraftEngine 图标随状态切换）。
+     * 求值返回 {@code null} 或抛异常时回退为纸并记录警告。
+     */
+    public static Builder ofStack(java.util.function.Function<MenuContext, ItemStack> stackSource) {
+        if (stackSource == null) {
+            throw new MenuConfigException("动态物品函数是 null");
+        }
+        return new Builder(new Items(null, null, null, stackSource, null));
     }
 
     /**
@@ -121,7 +137,7 @@ public final class Items {
         if (materialSource == null) {
             throw new MenuConfigException("材质取值函数是 null：静态材质请用 of(Material)");
         }
-        return new Builder(new Items(null, materialSource, null, null));
+        return new Builder(new Items(null, materialSource, null, null, null));
     }
 
     /** 背景板：灰色玻璃板 + 一个空格名字。 */
@@ -159,11 +175,12 @@ public final class Items {
         Items top = from;
         // 材质只有**一个来源**：静态与动态是同一个槽的两种给法，一并取用，免得出现
         // 「material() 说石头、materialFor() 说钻石」这种自相矛盾的一份定义
-        boolean topGivesMaterial = top.material != null || top.materialSource != null;
+        boolean topGivesMaterial = top.material != null || top.materialSource != null || top.stackSource != null;
         Items merged = new Items(
                 topGivesMaterial ? top.material : (bottom == null ? null : bottom.material),
                 topGivesMaterial ? top.materialSource : (bottom == null ? null : bottom.materialSource),
                 top.stack != null ? top.stack : (bottom == null ? null : bottom.stack),
+                topGivesMaterial ? top.stackSource : (bottom == null ? null : bottom.stackSource),
                 top.configName != null ? top.configName : (bottom == null ? null : bottom.configName));
         merged.name = top.name != null ? top.name : (bottom == null ? null : bottom.name);
         merged.lore = top.lore != null ? top.lore : (bottom == null ? null : bottom.lore);
@@ -265,9 +282,9 @@ public final class Items {
         return material;
     }
 
-    /** 材质是不是「每次渲染才算」（{@link #of(java.util.function.Function)}）。配置文件据此不覆盖材质。 */
+    /** 材质是不是「每次渲染才算」（{@link #of(java.util.function.Function)} 或 {@link #ofStack}）。配置文件据此不覆盖材质。 */
     public boolean dynamicMaterial() {
-        return materialSource != null;
+        return materialSource != null || stackSource != null;
     }
 
     /**
@@ -359,8 +376,20 @@ public final class Items {
      */
     public ItemStack render(MenuContext ctx, String displayName, java.util.List<String> displayLore) {
         ItemStack built;
-        if (stack != null) {
-            built = stack.clone();
+        if (stackSource != null) {
+            ItemStack resolved = null;
+            try {
+                resolved = stackSource.apply(ctx);
+            } catch (RuntimeException failure) {
+                cn.yvmou.ylib.menu.internal.MenuLog.warn("动态物品求值失败：" + failure);
+            }
+            if (resolved == null) {
+                cn.yvmou.ylib.menu.internal.MenuLog.warn("动态物品返回了 null，先用纸顶上");
+                resolved = new ItemStack(Material.PAPER);
+            }
+            built = cn.yvmou.ylib.menu.internal.MenuItems.decorate(resolved, displayName, displayLore);
+        } else if (stack != null) {
+            built = cn.yvmou.ylib.menu.internal.MenuItems.decorate(stack, displayName, displayLore);
         } else {
             built = cn.yvmou.ylib.menu.internal.MenuItems.render(materialFor(ctx), displayName, displayLore);
         }
@@ -437,10 +466,10 @@ public final class Items {
             if (replacement == null) {
                 return this;
             }
-            if (base == null || base.stack != null) {
-                throw new MenuConfigException("这是 of(ItemStack) 接管的成品物品，没有材质可以覆盖");
+            if (base == null || base.stack != null || base.stackSource != null) {
+                throw new MenuConfigException("这是 of(ItemStack) / ofStack 接管的成品物品，没有材质可以覆盖");
             }
-            return new Builder(new Items(replacement, null, null, replacement.name()));
+            return new Builder(new Items(replacement, null, null, null, replacement.name()));
         }
 
         /** lore，每个参数一行；元素内含 {@code \n} 也当换行，空串是空行。 */
@@ -509,6 +538,7 @@ public final class Items {
                     base == null ? null : base.material,
                     base == null ? null : base.materialSource,
                     base == null ? null : base.stack,
+                    base == null ? null : base.stackSource,
                     base == null ? null : base.configName);
             merged.name = name != null ? name : (base == null ? null : base.name);
             merged.lore = lore != null ? lore : (base == null ? null : base.lore);

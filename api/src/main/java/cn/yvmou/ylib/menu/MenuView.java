@@ -5,6 +5,8 @@ import cn.yvmou.ylib.menu.internal.MenuRegistry;
 import cn.yvmou.ylib.menu.internal.MenuScheduler;
 import cn.yvmou.ylib.menu.internal.SymbolState;
 import cn.yvmou.ylib.utils.LegacyCodes;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
@@ -13,6 +15,7 @@ import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
 
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -66,18 +69,50 @@ public final class MenuView implements MenuControl, MenuContext, InventoryHolder
     /** 已经排了一个「下一 tick 重画」的任务；{@code delayedRefresh} 下用来把多次请求合并成一次。 */
     private boolean refreshScheduled;
 
-    private MenuView(MenuDefinition definition, Player viewer, MenuSession session, String title) {
+    /** Paper / Folia / Canvas 的 {@code Bukkit.createInventory(InventoryHolder, int, Component)}；不存在时为 {@code null}。 */
+    private static final Method CREATE_COMPONENT_INVENTORY = findCreateComponentInventory();
+
+    private static Method findCreateComponentInventory() {
+        try {
+            return Bukkit.class.getMethod("createInventory", InventoryHolder.class, int.class, Component.class);
+        } catch (NoSuchMethodException missing) {
+            return null;
+        }
+    }
+
+    private MenuView(MenuDefinition definition, Player viewer, MenuSession session,
+                     Component componentTitle, String fallbackTitle) {
         this.definition = definition;
         this.viewer = viewer;
         this.session = session;
-        this.inventory = Bukkit.createInventory(this, definition.size(), title);
+        this.inventory = createInventory(this, definition.size(), componentTitle, fallbackTitle);
+    }
+
+    private static Inventory createInventory(InventoryHolder holder, int size,
+                                             Component componentTitle, String fallbackTitle) {
+        if (componentTitle != null) {
+            if (CREATE_COMPONENT_INVENTORY != null) {
+                try {
+                    return (Inventory) CREATE_COMPONENT_INVENTORY.invoke(null, holder, Integer.valueOf(size), componentTitle);
+                } catch (Exception ignored) {
+                    // 回退到传统字符串标题
+                }
+            }
+            return Bukkit.createInventory(holder, size,
+                    LegacyComponentSerializer.legacySection().serialize(componentTitle));
+        }
+        return Bukkit.createInventory(holder, size, fallbackTitle);
     }
 
     /** 建一个渲染目标并把内容画出来。 */
     public static MenuView create(MenuDefinition definition, Player viewer, MenuSession session,
                                   Map<String, String> titleVars) {
-        String title = Placeholders.apply(definition.template().title(), titleVars);
-        MenuView view = new MenuView(definition, viewer, session, LegacyCodes.toSection(title));
+        Map<String, String> safeVars = titleVars == null ? Collections.<String, String>emptyMap() : titleVars;
+        Component componentTitle = definition.template().componentTitle(viewer, safeVars);
+        String fallbackTitle = componentTitle != null
+                ? ""
+                : LegacyCodes.toSection(Placeholders.apply(definition.template().title(), safeVars));
+        MenuView view = new MenuView(definition, viewer, session, componentTitle, fallbackTitle);
         view.draw();
         return view;
     }
@@ -362,7 +397,7 @@ public final class MenuView implements MenuControl, MenuContext, InventoryHolder
                 return;
             }
             refreshScheduled = true;
-            MenuScheduler.runNextTick(MenuRegistry.pluginOf(viewer), new Runnable() {
+            MenuScheduler.runNextTick(MenuRegistry.pluginOf(viewer), viewer, new Runnable() {
                 @Override
                 public void run() {
                     refreshScheduled = false;

@@ -157,7 +157,6 @@ class KindClickDispatchTest {
         when(event.getClick()).thenReturn(type);
         when(event.getCursor()).thenReturn(new ItemStack(Material.AIR));
         when(event.getInventory()).thenReturn(view.inventory());
-        when(event.getInventoryType()).thenReturn(InventoryType.CHEST);
 
         registry().onClick(event);
     }

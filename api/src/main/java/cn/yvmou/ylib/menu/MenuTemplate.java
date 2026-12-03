@@ -84,6 +84,18 @@ public interface MenuTemplate {
         return "";
     }
 
+    /**
+     * Adventure {@link net.kyori.adventure.text.Component} 标题（优先级高于 {@link #title()}）。
+     * <p>
+     * 适用于 Paper / Folia / Canvas 上的 CraftEngine 自定义 GUI 贴图背景、自定义字体偏移与 MiniMessage 富文本标题；
+     * 返回 {@code null} 时回退使用 {@link #title()}。
+     */
+    default net.kyori.adventure.text.Component componentTitle(
+            org.bukkit.entity.Player viewer,
+            java.util.Map<String, String> titleVars) {
+        return null;
+    }
+
     // ---------- 便捷转发 ----------
 
     /** 给某个玩家打开这个菜单；在本模板已注册的前提下可用（否则抛并提示先 {@code Menus.register}）。 */
