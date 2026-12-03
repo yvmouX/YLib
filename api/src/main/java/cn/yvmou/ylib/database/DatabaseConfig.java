@@ -1,0 +1,238 @@
+package cn.yvmou.ylib.database;
+
+import org.bukkit.configuration.ConfigurationSection;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+import java.io.File;
+
+/**
+ * 数据库连接配置（不可变，支持 SQLite 与 MySQL）。
+ */
+public final class DatabaseConfig {
+
+    public static final String DEFAULT_MYSQL_PARAMS =
+            "useSSL=false&allowPublicKeyRetrieval=true&characterEncoding=utf8"
+                    + "&serverTimezone=UTC&createDatabaseIfNotExist=true&rewriteBatchedStatements=true";
+
+    private final DatabaseType type;
+    private final File sqliteFile;
+    private final int busyTimeoutMs;
+    private final String host;
+    private final int port;
+    private final String database;
+    private final String username;
+    private final String password;
+    private final String parameters;
+    private final int poolSize;
+    private final String tablePrefix;
+
+    private DatabaseConfig(Builder b) {
+        this.type = b.type;
+        this.sqliteFile = b.sqliteFile;
+        this.busyTimeoutMs = b.busyTimeoutMs;
+        this.host = b.host;
+        this.port = b.port;
+        this.database = b.database;
+        this.username = b.username;
+        this.password = b.password;
+        this.parameters = b.parameters;
+        this.poolSize = b.poolSize;
+        this.tablePrefix = b.tablePrefix;
+    }
+
+    @NotNull
+    public static Builder sqlite(@NotNull File file) {
+        return new Builder(DatabaseType.SQLITE).sqliteFile(file);
+    }
+
+    @NotNull
+    public static Builder mysql(@NotNull String host, int port, @NotNull String database,
+                                @NotNull String username, @NotNull String password) {
+        return new Builder(DatabaseType.MYSQL)
+                .host(host)
+                .port(port)
+                .database(database)
+                .username(username)
+                .password(password);
+    }
+
+    /**
+     * 从 Bukkit {@link ConfigurationSection} 快速读取标准 storage 配置节：
+     * <pre>
+     * storage:
+     *   type: sqlite # sqlite / mysql
+     *   sqlite-file: "data.db"
+     *   table-prefix: ""
+     *   mysql:
+     *     host: "127.0.0.1"
+     *     port: 3306
+     *     database: "minecraft"
+     *     username: "root"
+     *     password: ""
+     *     pool-size: 8
+     * </pre>
+     */
+    @NotNull
+    public static DatabaseConfig fromSection(@Nullable ConfigurationSection section,
+                                             @NotNull File dataFolder,
+                                             @NotNull String defaultSqliteName,
+                                             @NotNull String defaultPrefix) {
+        if (section == null) {
+            return sqlite(new File(dataFolder, defaultSqliteName))
+                    .tablePrefix(defaultPrefix)
+                    .build();
+        }
+        DatabaseType type = DatabaseType.parse(section.getString("type"), DatabaseType.SQLITE);
+        String prefix = section.getString("table-prefix", defaultPrefix);
+        String sqliteName = section.getString("sqlite-file", defaultSqliteName);
+        int busyTimeout = Math.max(500, section.getInt("busy-timeout-ms", 5000));
+
+        ConfigurationSection mysql = section.getConfigurationSection("mysql");
+        String host = mysql == null ? "127.0.0.1" : mysql.getString("host", "127.0.0.1");
+        int port = mysql == null ? 3306 : mysql.getInt("port", 3306);
+        String db = mysql == null ? "minecraft" : mysql.getString("database", "minecraft");
+        String user = mysql == null ? "root" : mysql.getString("username", "root");
+        String pass = mysql == null ? "" : mysql.getString("password", "");
+        int pool = mysql == null ? 8 : Math.max(1, mysql.getInt("pool-size", 8));
+        String params = mysql == null ? DEFAULT_MYSQL_PARAMS : mysql.getString("parameters", DEFAULT_MYSQL_PARAMS);
+
+        return new Builder(type)
+                .sqliteFile(new File(dataFolder, sqliteName))
+                .busyTimeoutMs(busyTimeout)
+                .host(host)
+                .port(port)
+                .database(db)
+                .username(user)
+                .password(pass)
+                .poolSize(pool)
+                .parameters(params)
+                .tablePrefix(prefix)
+                .build();
+    }
+
+    @NotNull
+    public DatabaseType getType() {
+        return type;
+    }
+
+    @Nullable
+    public File getSqliteFile() {
+        return sqliteFile;
+    }
+
+    public int getBusyTimeoutMs() {
+        return busyTimeoutMs;
+    }
+
+    @NotNull
+    public String getHost() {
+        return host;
+    }
+
+    public int getPort() {
+        return port;
+    }
+
+    @NotNull
+    public String getDatabase() {
+        return database;
+    }
+
+    @NotNull
+    public String getUsername() {
+        return username;
+    }
+
+    @NotNull
+    public String getPassword() {
+        return password;
+    }
+
+    @NotNull
+    public String getParameters() {
+        return parameters;
+    }
+
+    public int getPoolSize() {
+        return poolSize;
+    }
+
+    @NotNull
+    public String getTablePrefix() {
+        return tablePrefix;
+    }
+
+    public static final class Builder {
+        private final DatabaseType type;
+        private File sqliteFile;
+        private int busyTimeoutMs = 5000;
+        private String host = "127.0.0.1";
+        private int port = 3306;
+        private String database = "minecraft";
+        private String username = "root";
+        private String password = "";
+        private String parameters = DEFAULT_MYSQL_PARAMS;
+        private int poolSize = 8;
+        private String tablePrefix = "";
+
+        public Builder(@NotNull DatabaseType type) {
+            this.type = type;
+        }
+
+        public Builder sqliteFile(@NotNull File file) {
+            this.sqliteFile = file;
+            return this;
+        }
+
+        public Builder busyTimeoutMs(int busyTimeoutMs) {
+            this.busyTimeoutMs = Math.max(500, busyTimeoutMs);
+            return this;
+        }
+
+        public Builder host(@NotNull String host) {
+            this.host = host;
+            return this;
+        }
+
+        public Builder port(int port) {
+            this.port = port;
+            return this;
+        }
+
+        public Builder database(@NotNull String database) {
+            this.database = database;
+            return this;
+        }
+
+        public Builder username(@NotNull String username) {
+            this.username = username;
+            return this;
+        }
+
+        public Builder password(@NotNull String password) {
+            this.password = password;
+            return this;
+        }
+
+        public Builder parameters(@NotNull String parameters) {
+            this.parameters = parameters;
+            return this;
+        }
+
+        public Builder poolSize(int poolSize) {
+            this.poolSize = Math.max(1, poolSize);
+            return this;
+        }
+
+        public Builder tablePrefix(@Nullable String tablePrefix) {
+            this.tablePrefix = tablePrefix == null ? "" : tablePrefix;
+            return this;
+        }
+
+        @NotNull
+        public DatabaseConfig build() {
+            return new DatabaseConfig(this);
+        }
+    }
+}

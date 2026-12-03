@@ -2,12 +2,17 @@ package cn.yvmou.ylib;
 
 import cn.yvmou.ylib.command.CommandManager;
 import cn.yvmou.ylib.config.ConfigurationManager;
+import cn.yvmou.ylib.database.Database;
+import cn.yvmou.ylib.database.DatabaseConfig;
 import cn.yvmou.ylib.logger.Logger;
+import cn.yvmou.ylib.message.MessageService;
+import cn.yvmou.ylib.message.MessageSettings;
 import cn.yvmou.ylib.scheduler.UniversalScheduler;
 import cn.yvmou.ylib.scheduler.UniversalSchedulerProvider;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.Iterator;
 import java.util.ServiceConfigurationError;
@@ -25,6 +30,17 @@ public class YLib {
     }
 
     /**
+     * 已初始化的 YLib；没有则返回 {@code null}。
+     * <p>
+     * 给库内部的尽力而为能力用（例如聊天取值的超时兜底）：拿不到只说明「没有服务端」，
+     * 不该像 {@link #getYLib()} 那样抛出去打断调用方。
+     */
+    @Nullable
+    public static YLib instance() {
+        return instance;
+    }
+
+    /**
      * @deprecated 命名不统一，请使用 {@link #getYLib()}
      */
     @Deprecated
@@ -35,8 +51,16 @@ public class YLib {
 
     @NotNull
     public static YLib init(@NotNull JavaPlugin plugin) throws YLibException {
+        return init(plugin, null);
+    }
+
+    /**
+     * 初始化 YLib，并可选覆盖调度器实现（便于单元测试或 MockBukkit / Folia 模拟环境注入）。
+     */
+    @NotNull
+    public static YLib init(@NotNull JavaPlugin plugin, @Nullable UniversalScheduler schedulerOverride) throws YLibException {
         if (instance == null) {
-            instance = new YLib(plugin);
+            instance = new YLib(plugin, schedulerOverride);
             return instance;
         }
         // YLib 是单例且服务都绑定在首个初始化它的插件上，
@@ -45,7 +69,18 @@ public class YLib {
             throw new YLibException("YLib has already been initialized by another plugin: "
                     + instance.plugin.getName());
         }
+        if (schedulerOverride != null) {
+            instance.universalScheduler = schedulerOverride;
+        }
         return instance;
+    }
+
+    /**
+     * 释放 YLib 静态单例引用。
+     * 建议在插件 {@code onDisable} 清理收尾或单元测试 {@code @AfterEach} 隔离环境时调用。
+     */
+    public static void shutdown() {
+        instance = null;
     }
 
     // Plugin instance
@@ -56,20 +91,33 @@ public class YLib {
     private CommandManager commandManager;
     private ConfigurationManager configurationManager;
     private Logger logger;
+    private volatile MessageService messageService;
+    private volatile Database database;
+    private YLibServices services;
 
-    private YLib(@NotNull JavaPlugin plugin) throws YLibException {
+    private YLib(@NotNull JavaPlugin plugin, @Nullable UniversalScheduler schedulerOverride) throws YLibException {
         this.plugin = plugin;
-        serverType = ServerType.detectServerType();
+        this.serverType = ServerType.detectServerType();
+        this.universalScheduler = schedulerOverride;
 
         initializePluginInfo();
         initializeServices();
     }
 
+    /** 显式替换调度器（主要用于测试注入或自定义调度器封装）。 */
+    public void setScheduler(@NotNull UniversalScheduler scheduler) {
+        if (scheduler == null) {
+            throw new IllegalArgumentException("scheduler must not be null");
+        }
+        this.universalScheduler = scheduler;
+    }
+
     @NotNull
     public UniversalScheduler getScheduler() {
         if (universalScheduler == null) {
+            ServerType effectiveType = serverType == ServerType.UNKNOWN ? ServerType.SPIGOT : serverType;
             String implSimpleName;
-            switch (serverType) {
+            switch (effectiveType) {
                 case CANVAS:
                     implSimpleName = "CanvasSchedulerProvider";
                     break;
@@ -95,7 +143,7 @@ public class YLib {
                 while (it.hasNext()) {
                     try {
                         UniversalSchedulerProvider provider = it.next();
-                        if (provider.getServerType() == serverType) {
+                        if (provider.getServerType() == effectiveType) {
                             universalScheduler = provider.create(plugin);
                             break;
                         }
@@ -140,12 +188,75 @@ public class YLib {
         return configurationManager;
     }
 
+    // ========= 多语言服务 =========
+
+    /**
+     * 创建多语言消息服务。
+     * <p>
+     * 通常一个插件只需创建一次；首个创建的实例会被缓存并可通过 {@link #getMessageService()} 获取。
+     * </p>
+     *
+     * @param settings 消息服务配置
+     * @return 新的 MessageService 实例
+     */
+    @NotNull
+    public MessageService createMessageService(@NotNull MessageSettings settings) {
+        MessageService service = services.createMessageService(plugin, logger, settings);
+        if (messageService == null) {
+            messageService = service;
+        }
+        return service;
+    }
+
+    /**
+     * 获取首个通过 {@link #createMessageService(MessageSettings)} 创建的消息服务实例。
+     *
+     * @throws IllegalStateException 尚未创建过消息服务
+     */
+    @NotNull
+    public MessageService getMessageService() {
+        MessageService service = messageService;
+        if (service == null) {
+            throw new IllegalStateException("MessageService has not been created yet. Call createMessageService(settings) first.");
+        }
+        return service;
+    }
+
+    // ========= 数据库服务 =========
+
+    /**
+     * 创建 SQLite / MySQL 数据库实例；首个创建的实例会被缓存并可通过 {@link #getDatabase()} 获取。
+     */
+    @NotNull
+    public Database createDatabase(@NotNull DatabaseConfig config) {
+        Database db = services.createDatabase(config, logger);
+        if (database == null) {
+            database = db;
+        }
+        return db;
+    }
+
+    @NotNull
+    public Database getDatabase() {
+        Database db = database;
+        if (db == null) {
+            throw new IllegalStateException("Database has not been created yet. Call createDatabase(config) first.");
+        }
+        return db;
+    }
+
     // ========= 日志服务 ==========
     public Logger getLogger() {
         return logger;
     }
 
     // ========= 插件信息 ==========
+    /** 初始化 YLib 的那个插件（服务、命令、任务都挂在它名下）。 */
+    @NotNull
+    public Plugin getPlugin() {
+        return plugin;
+    }
+
     public String getPluginName() {
         return PluginInfo.getPluginName();
     }
@@ -176,6 +287,7 @@ public class YLib {
 
     private void initializeServices() throws YLibException {
         YLibServices services = ServiceLocator.locate(YLibServices.class, "CoreServices");
+        this.services = services;
 
         this.logger = services.createLogger();
         this.configurationManager = services.createConfigurationManager(plugin, logger);
