@@ -267,4 +267,95 @@ class DatabaseImplTest {
             }
         }
     }
+
+    @Test
+    void schemaMigrationIgnoresDuplicateVersionRowOnConcurrentStartup() throws Exception {
+        DatabaseConfig cfg = DatabaseConfig.sqlite(tempDir.resolve("concurrent_mig.db").toFile())
+                .tablePrefix("yess_")
+                .build();
+        try (Database db = new DatabaseImpl(cfg, null)) {
+            db.open();
+
+            // 模拟多服并发启动：在步骤执行期间另一台服务器已经抢先写入 (namespace, version) 行
+            SchemaMigration racing = SchemaMigration.create("concurrent")
+                    .step(1, "Simulated race", (conn, type) -> {
+                        try (Statement st = conn.createStatement()) {
+                            st.execute("CREATE TABLE IF NOT EXISTS yess_race_tbl (id INTEGER PRIMARY KEY)");
+                        }
+                        try (PreparedStatement ps = conn.prepareStatement(
+                                "INSERT INTO yess_schema_migrations (namespace, version, description, applied_at) VALUES (?, ?, ?, ?)")) {
+                            ps.setString(1, "concurrent");
+                            ps.setInt(2, 1);
+                            ps.setString(3, "Inserted by sibling server");
+                            ps.setLong(4, System.currentTimeMillis());
+                            ps.executeUpdate();
+                        }
+                    });
+
+            // 使用 INSERT OR IGNORE 不应抛出主键冲突异常，且返回 0（行已由其他服写入）
+            assertEquals(0, racing.migrate(db));
+            assertEquals(1, racing.getCurrentVersion(db));
+        }
+
+        // 同时验证 MySQL 方言路径实际下发的是 INSERT IGNORE INTO
+        List<String> preparedSqls = new ArrayList<String>();
+        Database fakeMysql = new Database() {
+            @Override public DatabaseType getType() { return DatabaseType.MYSQL; }
+            @Override public String getTablePrefix() { return "yess_"; }
+            @Override public String describe() { return "fake-mysql"; }
+            @Override public void open() {}
+            @Override public boolean isOpen() { return true; }
+            @Override public void close() {}
+
+            @Override
+            public <T> T withConnection(SqlFunction<T> work) throws SQLException {
+                return work.apply(mockMysqlConn(preparedSqls));
+            }
+
+            @Override
+            public <T> T inTransaction(SqlFunction<T> work) throws SQLException {
+                return work.apply(mockMysqlConn(preparedSqls));
+            }
+        };
+
+        SchemaMigration mysqlMig = SchemaMigration.create("core")
+                .step(1, "Create table", "SELECT 1", "CREATE TABLE IF NOT EXISTS {prefix}demo (id INT PRIMARY KEY)");
+        assertEquals(0, mysqlMig.migrate(fakeMysql));
+        assertTrue(preparedSqls.stream().anyMatch(sql -> sql.startsWith("INSERT IGNORE INTO yess_schema_migrations")),
+                "MySQL migration must use INSERT IGNORE INTO, saw: " + preparedSqls);
+    }
+
+    private static Connection mockMysqlConn(final List<String> preparedSqls) {
+        return (Connection) java.lang.reflect.Proxy.newProxyInstance(
+                Connection.class.getClassLoader(),
+                new Class<?>[]{Connection.class},
+                (proxy, method, args) -> {
+                    String name = method.getName();
+                    if ("createStatement".equals(name)) {
+                        return java.lang.reflect.Proxy.newProxyInstance(
+                                Statement.class.getClassLoader(),
+                                new Class<?>[]{Statement.class},
+                                (sp, sm, sa) -> "execute".equals(sm.getName()) ? Boolean.TRUE : null);
+                    }
+                    if ("prepareStatement".equals(name)) {
+                        preparedSqls.add(String.valueOf(args[0]));
+                        return java.lang.reflect.Proxy.newProxyInstance(
+                                PreparedStatement.class.getClassLoader(),
+                                new Class<?>[]{PreparedStatement.class},
+                                (pp, pm, pa) -> {
+                                    if ("executeQuery".equals(pm.getName())) {
+                                        return java.lang.reflect.Proxy.newProxyInstance(
+                                                ResultSet.class.getClassLoader(),
+                                                new Class<?>[]{ResultSet.class},
+                                                (rp, rm, ra) -> "next".equals(rm.getName()) ? Boolean.FALSE : 0);
+                                    }
+                                    if ("executeUpdate".equals(pm.getName())) {
+                                        return 0;
+                                    }
+                                    return null;
+                                });
+                    }
+                    return null;
+                });
+    }
 }

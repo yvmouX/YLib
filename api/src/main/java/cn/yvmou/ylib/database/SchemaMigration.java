@@ -181,22 +181,27 @@ public final class SchemaMigration {
         Set<Integer> applied = loadAppliedVersions(database, table);
         int appliedCount = 0;
 
+        final String insertSql = database.isMysql()
+                ? "INSERT IGNORE INTO " + table + " (namespace, version, description, applied_at) VALUES (?, ?, ?, ?)"
+                : "INSERT OR IGNORE INTO " + table + " (namespace, version, description, applied_at) VALUES (?, ?, ?, ?)";
+
         for (final Step step : steps.values()) {
             if (applied.contains(step.version)) {
                 continue;
             }
-            database.runInTransaction(conn -> {
+            int inserted = database.inTransaction(conn -> {
                 step.action.apply(conn, database);
-                try (PreparedStatement ps = conn.prepareStatement(
-                        "INSERT INTO " + table + " (namespace, version, description, applied_at) VALUES (?, ?, ?, ?)")) {
+                try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
                     ps.setString(1, namespace);
                     ps.setInt(2, step.version);
                     ps.setString(3, step.description);
                     ps.setLong(4, System.currentTimeMillis());
-                    ps.executeUpdate();
+                    return ps.executeUpdate();
                 }
             });
-            appliedCount++;
+            if (inserted > 0) {
+                appliedCount++;
+            }
         }
         return appliedCount;
     }

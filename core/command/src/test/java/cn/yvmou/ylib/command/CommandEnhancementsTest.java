@@ -193,4 +193,49 @@ class CommandEnhancementsTest {
         assertFalse(commandMap.known().containsKey("w"));
         assertSame(foreignCommand, commandMap.known().get("h"));
     }
+
+    @Test
+    void subcommandLiteralAliasesWorkInExecuteAndTabComplete() throws Exception {
+        CommandDispatcher dispatcher = new CommandDispatcher();
+        CommandSender sender = mock(CommandSender.class);
+        AtomicReference<String> executed = new AtomicReference<String>();
+
+        CommandNode root = CommandNode.literal("yess")
+                .then(CommandNode.literal("version")
+                        .aliases("ver", "v")
+                        .executes((s, ctx) -> executed.set("version")))
+                .then(CommandNode.literal("module")
+                        .aliases("mod", "m")
+                        .then(CommandNode.literal("list")
+                                .aliases("ls")
+                                .executes((s, ctx) -> executed.set("module:list")))
+                        .then(CommandNode.literal("enable")
+                                .executes((s, ctx) -> executed.set("module:enable"))));
+
+        // 执行：主字面量与各级别名均可匹配
+        dispatcher.execute(root, sender, new String[]{"ver"}, "yess");
+        assertEquals("version", executed.get());
+
+        dispatcher.execute(root, sender, new String[]{"mod", "ls"}, "yess");
+        assertEquals("module:list", executed.get());
+
+        dispatcher.execute(root, sender, new String[]{"m", "enable"}, "yess");
+        assertEquals("module:enable", executed.get());
+
+        // 补全：空输入仅列主子命令保持清爽；前缀输入匹配主名及对应别名；通过别名可进入下级子命令补全
+        List<String> rootEmpty = dispatcher.tabComplete(root, sender, new String[]{""});
+        assertEquals(Arrays.asList("version", "module"), rootEmpty);
+
+        List<String> prefixM = dispatcher.tabComplete(root, sender, new String[]{"m"});
+        assertTrue(prefixM.contains("module"));
+        assertTrue(prefixM.contains("mod"));
+        assertTrue(prefixM.contains("m"));
+
+        List<String> viaModAlias = dispatcher.tabComplete(root, sender, new String[]{"mod", ""});
+        assertEquals(Arrays.asList("list", "enable"), viaModAlias);
+
+        List<String> viaShortAlias = dispatcher.tabComplete(root, sender, new String[]{"m", "l"});
+        assertTrue(viaShortAlias.contains("list"));
+        assertTrue(viaShortAlias.contains("ls"));
+    }
 }

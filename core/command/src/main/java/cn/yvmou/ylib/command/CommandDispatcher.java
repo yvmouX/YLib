@@ -28,10 +28,10 @@ public class CommandDispatcher {
             CommandParseException parseFailure = null;
             CommandNode deniedNode = null;
 
-            // 1. 优先匹配精确字面量（防止参数节点或贪婪参数吞掉子命令字面量）
+            // 1. 优先匹配精确字面量及其别名（防止参数节点或贪婪参数吞掉子命令字面量）
             for (CommandNode child : currentNode.getChildren()) {
                 if (!child.isEnabled() || !child.isLiteral()) continue;
-                if (child.getLiteral().equalsIgnoreCase(currentArg)) {
+                if (matchesLiteral(child, currentArg)) {
                     if (!validatePermissionAndConditions(sender, child)) return;
                     currentNode = child;
                     matched = true;
@@ -139,10 +139,10 @@ public class CommandDispatcher {
             String currentArg = args[argIndex];
             boolean matched = false;
 
-            // 1. 优先匹配字面量
+            // 1. 优先匹配字面量及其别名
             for (CommandNode child : currentNode.getChildren()) {
                 if (!child.isEnabled() || !child.isLiteral()) continue;
-                if (child.getLiteral().equalsIgnoreCase(currentArg)
+                if (matchesLiteral(child, currentArg)
                         && hasPermission(sender, child) && hasRequirement(sender, child)) {
                     currentNode = child;
                     matched = true;
@@ -184,22 +184,46 @@ public class CommandDispatcher {
 
         // 当前 args[args.length - 1] 是正在输入的参数
         String currentInput = args[args.length - 1];
-        List<String> completions = new ArrayList<>();
+        String lowerInput = currentInput.toLowerCase(Locale.ROOT);
+        Set<String> completions = new LinkedHashSet<String>();
         CommandContext partialContext = new CommandContext(sender, Collections.emptyMap(), args, "");
 
         for (CommandNode child : currentNode.getChildren()) {
             if (!child.isEnabled() || !hasPermission(sender, child) || !hasRequirement(sender, child)) continue;
 
             if (child.isLiteral()) {
-                if (child.getLiteral().toLowerCase().startsWith(currentInput.toLowerCase())) {
+                if (child.getLiteral().toLowerCase(Locale.ROOT).startsWith(lowerInput)) {
                     completions.add(child.getLiteral());
+                }
+                if (!lowerInput.isEmpty() && child.getAliases() != null) {
+                    for (String alias : child.getAliases()) {
+                        if (alias != null && !alias.isEmpty()
+                                && alias.toLowerCase(Locale.ROOT).startsWith(lowerInput)) {
+                            completions.add(alias);
+                        }
+                    }
                 }
             } else if (child.isArgument()) {
                 completions.addAll(child.getArgument().suggest(sender, partialContext, currentInput));
             }
         }
 
-        return completions;
+        return new ArrayList<String>(completions);
+    }
+
+    private static boolean matchesLiteral(CommandNode node, String input) {
+        if (node.getLiteral().equalsIgnoreCase(input)) {
+            return true;
+        }
+        List<String> aliases = node.getAliases();
+        if (aliases != null) {
+            for (String alias : aliases) {
+                if (alias != null && alias.equalsIgnoreCase(input)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static String joinArgs(String[] args, int fromIndex) {
