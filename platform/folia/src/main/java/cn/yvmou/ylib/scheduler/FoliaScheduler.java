@@ -28,10 +28,19 @@ public class FoliaScheduler implements UniversalScheduler {
      * @param plugin 插件实例
      */
     public FoliaScheduler(Plugin plugin) {
+        this(plugin, Bukkit.getGlobalRegionScheduler(), Bukkit.getRegionScheduler(), Bukkit.getAsyncScheduler());
+    }
+
+    FoliaScheduler(
+            Plugin plugin,
+            io.papermc.paper.threadedregions.scheduler.GlobalRegionScheduler globalRegionScheduler,
+            io.papermc.paper.threadedregions.scheduler.RegionScheduler regionScheduler,
+            io.papermc.paper.threadedregions.scheduler.AsyncScheduler asyncScheduler
+    ) {
         this.plugin = plugin;
-        this.globalRegionScheduler = Bukkit.getGlobalRegionScheduler();
-        this.regionScheduler = Bukkit.getRegionScheduler();
-        this.asyncScheduler = Bukkit.getAsyncScheduler();
+        this.globalRegionScheduler = globalRegionScheduler;
+        this.regionScheduler = regionScheduler;
+        this.asyncScheduler = asyncScheduler;
     }
 
     @Override
@@ -77,12 +86,15 @@ public class FoliaScheduler implements UniversalScheduler {
 
     @Override
     public UniversalTask runTask(Entity entity, @NotNull Runnable runnable) {
-        return new FoliaTask(entity.getScheduler().run(plugin, task -> runnable.run(), null), false);
+        return runTask(plugin, entity, runnable);
     }
 
     @Override
     public UniversalTask runTask(Plugin plugin, Entity entity, @NotNull Runnable runnable) {
-        return new FoliaTask(entity.getScheduler().run(plugin, task -> runnable.run(), null), false);
+        if (entity == null) {
+            return new FoliaTask(null, plugin, false, false);
+        }
+        return new FoliaTask(entity.getScheduler().run(plugin, task -> runnable.run(), null), plugin, false, false);
     }
 
     @Override
@@ -111,14 +123,16 @@ public class FoliaScheduler implements UniversalScheduler {
 
     @Override
     public UniversalTask runLater(Entity entity, @NotNull Runnable runnable, long delay) {
-        delay = UniversalScheduler.clampDelay(delay);
-        return new FoliaTask(entity.getScheduler().runDelayed(plugin, task -> runnable.run(), null, delay), false);
+        return runLater(plugin, entity, runnable, delay);
     }
 
     @Override
     public UniversalTask runLater(Plugin plugin, Entity entity, @NotNull Runnable runnable, long delay) {
         delay = UniversalScheduler.clampDelay(delay);
-        return new FoliaTask(entity.getScheduler().runDelayed(plugin, task -> runnable.run(), null, delay), false);
+        if (entity == null) {
+            return new FoliaTask(null, plugin, false, false);
+        }
+        return new FoliaTask(entity.getScheduler().runDelayed(plugin, task -> runnable.run(), null, delay), plugin, false, false);
     }
 
     @Override
@@ -151,16 +165,17 @@ public class FoliaScheduler implements UniversalScheduler {
 
     @Override
     public UniversalTask runTimer(Entity entity, @NotNull Runnable runnable, long delay, @Nullable Runnable retired, long period) {
-        delay = UniversalScheduler.clampDelay(delay);
-        period = UniversalScheduler.clampDelay(period);
-        return new FoliaTask(entity.getScheduler().runAtFixedRate(plugin, task -> runnable.run(), retired, delay, period), false);
+        return runTimer(plugin, entity, runnable, delay, retired, period);
     }
 
     @Override
     public UniversalTask runTimer(Plugin plugin, Entity entity, @NotNull Runnable runnable, long delay, @Nullable Runnable retired, long period) {
         delay = UniversalScheduler.clampDelay(delay);
         period = UniversalScheduler.clampDelay(period);
-        return new FoliaTask(entity.getScheduler().runAtFixedRate(plugin, task -> runnable.run(), retired, delay, period), false);
+        if (entity == null) {
+            return new FoliaTask(null, plugin, false, true);
+        }
+        return new FoliaTask(entity.getScheduler().runAtFixedRate(plugin, task -> runnable.run(), retired, delay, period), plugin, false, true);
     }
 
     @Override

@@ -1,7 +1,6 @@
 package cn.yvmou.ylib.menu.internal;
 
 import cn.yvmou.ylib.utils.LegacyCodes;
-import net.kyori.adventure.text.Component;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.enchantments.Enchantment;
@@ -34,11 +33,14 @@ import java.util.List;
  */
 public final class MenuItems {
 
+    /** Adventure {@code Component} 类；纯 Bukkit / Spigot 无 Adventure 时为 {@code null}。 */
+    private static final Class<?> COMPONENT_CLASS = findComponentClass();
+
     /** Component 版的 {@code displayName(Component)}；不存在时为 {@code null}。 */
-    private static final Method SET_COMPONENT_NAME = find("displayName", Component.class);
+    private static final Method SET_COMPONENT_NAME = COMPONENT_CLASS == null ? null : find("displayName", COMPONENT_CLASS);
 
     /** Component 版的 {@code lore(List)}；不存在时为 {@code null}。 */
-    private static final Method SET_COMPONENT_LORE = find("lore", List.class);
+    private static final Method SET_COMPONENT_LORE = COMPONENT_CLASS == null ? null : find("lore", List.class);
 
     /** 传统版的 {@code setDisplayName(String)}；理论上总有，留着兜底判断。 */
     private static final Method SET_STRING_NAME = find("setDisplayName", String.class);
@@ -130,7 +132,7 @@ public final class MenuItems {
             }
         }
         if (SET_COMPONENT_NAME != null) {
-            invoke(meta, SET_COMPONENT_NAME, component(legacy));
+            invoke(meta, SET_COMPONENT_NAME, AdventureBridge.deserialize(legacy));
         }
     }
 
@@ -145,21 +147,31 @@ public final class MenuItems {
             }
         }
         if (SET_COMPONENT_LORE != null) {
-            List<Component> components = new ArrayList<Component>(rendered.size());
+            List<Object> components = new ArrayList<Object>(rendered.size());
             for (String line : rendered) {
-                components.add(component(line));
+                components.add(AdventureBridge.deserialize(line));
             }
             invoke(meta, SET_COMPONENT_LORE, components);
         }
     }
 
-    /** {@code §} 字符串 → Component。走 legacySection 序列化器，因为它认的正是 {@code §} 色码。 */
-    private static Component component(String legacy) {
-        if (legacy == null || legacy.isEmpty()) {
-            return Component.empty();
+    private static Class<?> findComponentClass() {
+        try {
+            return Class.forName("net.kyori.adventure.text.Component");
+        } catch (Throwable missing) {
+            return null;
         }
-        return net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer
-                .legacySection().deserialize(legacy);
+    }
+
+    /** 懒加载 Adventure 反序列化：仅当服务端提供 Adventure 且需要 Component 回退时才加载。 */
+    private static final class AdventureBridge {
+        private static Object deserialize(String legacy) {
+            if (legacy == null || legacy.isEmpty()) {
+                return net.kyori.adventure.text.Component.empty();
+            }
+            return net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer
+                    .legacySection().deserialize(legacy);
+        }
     }
 
     /**

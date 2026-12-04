@@ -3,6 +3,7 @@ package cn.yvmou.ylib.input;
 import cn.yvmou.ylib.input.internal.InputRegistry;
 import cn.yvmou.ylib.scheduler.UniversalScheduler;
 import cn.yvmou.ylib.text.TextRenderer;
+import cn.yvmou.ylib.utils.LegacyCodes;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
@@ -119,7 +120,16 @@ public final class ChatInput {
             if (prompt == null || prompt.trim().isEmpty()) {
                 throw new IllegalArgumentException("ChatInput 的 prompt 是空，玩家不知道要答什么");
             }
-            InputRegistry.ask(player, TextRenderer.render(prompt), onAnswer, onCancel, timeoutMs);
+            InputRegistry.ask(player, renderPrompt(prompt), onAnswer, onCancel, timeoutMs);
+        }
+
+        private static String renderPrompt(String raw) {
+            try {
+                return TextRenderer.render(raw);
+            } catch (NoClassDefFoundError noAdventure) {
+                String rendered = LegacyCodes.toSection(raw);
+                return rendered == null ? "" : rendered;
+            }
         }
     }
 }

@@ -5,8 +5,6 @@ import cn.yvmou.ylib.menu.internal.MenuRegistry;
 import cn.yvmou.ylib.menu.internal.MenuScheduler;
 import cn.yvmou.ylib.menu.internal.SymbolState;
 import cn.yvmou.ylib.utils.LegacyCodes;
-import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
@@ -69,19 +67,35 @@ public final class MenuView implements MenuControl, MenuContext, InventoryHolder
     /** 已经排了一个「下一 tick 重画」的任务；{@code delayedRefresh} 下用来把多次请求合并成一次。 */
     private boolean refreshScheduled;
 
+    /** 服务端是否提供 Adventure {@code Component}（纯 Bukkit / Spigot 为 {@code false}）。 */
+    private static final boolean ADVENTURE_AVAILABLE = isAdventureAvailable();
+
     /** Paper / Folia / Canvas 的 {@code Bukkit.createInventory(InventoryHolder, int, Component)}；不存在时为 {@code null}。 */
     private static final Method CREATE_COMPONENT_INVENTORY = findCreateComponentInventory();
 
-    private static Method findCreateComponentInventory() {
+    private static boolean isAdventureAvailable() {
         try {
-            return Bukkit.class.getMethod("createInventory", InventoryHolder.class, int.class, Component.class);
-        } catch (NoSuchMethodException missing) {
+            Class.forName("net.kyori.adventure.text.Component");
+            return true;
+        } catch (Throwable missing) {
+            return false;
+        }
+    }
+
+    private static Method findCreateComponentInventory() {
+        if (!ADVENTURE_AVAILABLE) {
+            return null;
+        }
+        try {
+            Class<?> componentClass = Class.forName("net.kyori.adventure.text.Component");
+            return Bukkit.class.getMethod("createInventory", InventoryHolder.class, int.class, componentClass);
+        } catch (Throwable missing) {
             return null;
         }
     }
 
     private MenuView(MenuDefinition definition, Player viewer, MenuSession session,
-                     Component componentTitle, String fallbackTitle) {
+                     Object componentTitle, String fallbackTitle) {
         this.definition = definition;
         this.viewer = viewer;
         this.session = session;
@@ -89,8 +103,8 @@ public final class MenuView implements MenuControl, MenuContext, InventoryHolder
     }
 
     private static Inventory createInventory(InventoryHolder holder, int size,
-                                             Component componentTitle, String fallbackTitle) {
-        if (componentTitle != null) {
+                                             Object componentTitle, String fallbackTitle) {
+        if (componentTitle != null && ADVENTURE_AVAILABLE) {
             if (CREATE_COMPONENT_INVENTORY != null) {
                 try {
                     return (Inventory) CREATE_COMPONENT_INVENTORY.invoke(null, holder, Integer.valueOf(size), componentTitle);
@@ -98,8 +112,7 @@ public final class MenuView implements MenuControl, MenuContext, InventoryHolder
                     // 回退到传统字符串标题
                 }
             }
-            return Bukkit.createInventory(holder, size,
-                    LegacyComponentSerializer.legacySection().serialize(componentTitle));
+            return Bukkit.createInventory(holder, size, AdventureTitleBridge.serialize(componentTitle));
         }
         return Bukkit.createInventory(holder, size, fallbackTitle);
     }
@@ -108,13 +121,27 @@ public final class MenuView implements MenuControl, MenuContext, InventoryHolder
     public static MenuView create(MenuDefinition definition, Player viewer, MenuSession session,
                                   Map<String, String> titleVars) {
         Map<String, String> safeVars = titleVars == null ? Collections.<String, String>emptyMap() : titleVars;
-        Component componentTitle = definition.template().componentTitle(viewer, safeVars);
+        Object componentTitle = ADVENTURE_AVAILABLE
+                ? AdventureTitleBridge.resolve(definition.template(), viewer, safeVars)
+                : null;
         String fallbackTitle = componentTitle != null
                 ? ""
                 : LegacyCodes.toSection(Placeholders.apply(definition.template().title(), safeVars));
         MenuView view = new MenuView(definition, viewer, session, componentTitle, fallbackTitle);
         view.draw();
         return view;
+    }
+
+    /** 懒加载 Adventure 标题桥接：纯 Bukkit / Spigot 无 Adventure 时绝不触发相关类加载。 */
+    private static final class AdventureTitleBridge {
+        private static Object resolve(MenuTemplate template, Player viewer, Map<String, String> titleVars) {
+            return template.componentTitle(viewer, titleVars);
+        }
+
+        private static String serialize(Object component) {
+            return net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer
+                    .legacySection().serialize((net.kyori.adventure.text.Component) component);
+        }
     }
 
     /**
