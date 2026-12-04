@@ -1,52 +1,62 @@
 package cn.yvmou.ylib.scheduler;
 
-import cn.yvmou.ylib.scheduler.UniversalTask;
 import org.bukkit.Bukkit;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.scheduler.BukkitTask;
+import org.jetbrains.annotations.Nullable;
 
 /**
- * Spigot任务实现
+ * Spigot 任务实现（支持已退役实体的空操作已取消句柄）。
  *
  * @author yvmoux
  * @since 1.0.0
  */
 public class SpigotTask implements UniversalTask {
 
+    @Nullable
     private final BukkitTask task;
+    @Nullable
+    private final Plugin fallbackPlugin;
     private final boolean isRepeating;
 
     /**
      * 构造函数
-     * @param task Bukkit任务
+     * @param task Bukkit 任务
      */
-    public SpigotTask(BukkitTask task) {
-        this(task, false);
+    public SpigotTask(@Nullable BukkitTask task) {
+        this(task, null, false);
     }
 
-    public SpigotTask(BukkitTask task, boolean isRepeating) {
+    public SpigotTask(@Nullable BukkitTask task, boolean isRepeating) {
+        this(task, null, isRepeating);
+    }
+
+    public SpigotTask(@Nullable BukkitTask task, @Nullable Plugin fallbackPlugin, boolean isRepeating) {
         this.task = task;
+        this.fallbackPlugin = fallbackPlugin;
         this.isRepeating = isRepeating;
     }
 
     @Override
     public Plugin getOwningPlugin() {
-        return task.getOwner();
+        return task == null ? fallbackPlugin : task.getOwner();
     }
 
     @Override
     public void cancel() {
-        task.cancel();
+        if (task != null) {
+            task.cancel();
+        }
     }
 
     @Override
     public boolean isCancelled() {
-        return task.isCancelled();
+        return task == null || task.isCancelled();
     }
 
     @Override
     public boolean isCurrentlyRunning() {
-        return Bukkit.getScheduler().isCurrentlyRunning(task.getTaskId());
+        return task != null && Bukkit.getScheduler().isCurrentlyRunning(task.getTaskId());
     }
 
     @Override
@@ -54,7 +64,7 @@ public class SpigotTask implements UniversalTask {
         if (isRepeating) {
             return TaskType.REPEATING;
         }
-        if (task.isSync()) {
+        if (task == null || task.isSync()) {
             return TaskType.SYNC;
         }
         return TaskType.ASYNC;
