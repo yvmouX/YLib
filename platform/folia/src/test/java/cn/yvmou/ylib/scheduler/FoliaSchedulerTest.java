@@ -5,9 +5,12 @@ import io.papermc.paper.threadedregions.scheduler.EntityScheduler;
 import io.papermc.paper.threadedregions.scheduler.GlobalRegionScheduler;
 import io.papermc.paper.threadedregions.scheduler.RegionScheduler;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
+import org.bukkit.Location;
 import org.bukkit.entity.Entity;
 import org.bukkit.plugin.Plugin;
 import org.junit.jupiter.api.Test;
+
+import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -77,5 +80,22 @@ class FoliaSchedulerTest {
         assertFalse(nullAsync.isCurrentlyRunning());
         assertEquals(UniversalTask.TaskType.ASYNC, nullAsync.getType());
         assertDoesNotThrow(nullAsync::cancel);
+    }
+
+    @Test
+    void teleportAsyncDelegatesAndReturnsFuture() {
+        Plugin plugin = mock(Plugin.class);
+        GlobalRegionScheduler global = mock(GlobalRegionScheduler.class);
+        RegionScheduler region = mock(RegionScheduler.class);
+        AsyncScheduler async = mock(AsyncScheduler.class);
+        Entity entity = mock(Entity.class);
+        Location loc = mock(Location.class);
+
+        CompletableFuture<Boolean> expected = CompletableFuture.completedFuture(Boolean.TRUE);
+        when(entity.teleportAsync(loc)).thenReturn(expected);
+
+        FoliaScheduler scheduler = new FoliaScheduler(plugin, global, region, async);
+        assertSame(expected, scheduler.teleportAsync(entity, loc));
+        assertEquals(Boolean.FALSE, scheduler.teleportAsync(null, loc).join());
     }
 }

@@ -25,11 +25,17 @@ public class Argument<T> {
     private final List<ArgumentValidator<T>> validators = new ArrayList<>();
     private SuggestionProvider suggestionProvider;
     private boolean isOptional = false;
+    private boolean greedy = false;
     private T defaultValue;
 
     private Argument(String name, ArgumentParser<T> parser) {
+        this(name, parser, false);
+    }
+
+    private Argument(String name, ArgumentParser<T> parser, boolean greedy) {
         this.name = name;
         this.parser = parser;
+        this.greedy = greedy;
     }
 
     // ========== 静态工厂方法 ==========
@@ -52,6 +58,21 @@ public class Argument<T> {
      */
     public static Argument<String> string(String name) {
         return new Argument<>(name, (sender, input) -> input);
+    }
+
+    /**
+     * 创建一个贪婪字符串参数，捕获命令末尾剩余的全部 token 并以单个空格拼接。
+     * <p>
+     * 适用于 {@code /msg}、{@code /broadcast}、{@code /kick}、{@code /ban}、{@code /nick}
+     * 等含空格自由文本参数。该参数必须位于命令参数链的末尾。
+     * </p>
+     *
+     * @param name 参数名称
+     * @return 一个新的贪婪字符串 Argument 实例
+     */
+    @NotNull
+    public static Argument<String> greedyString(@NotNull String name) {
+        return new Argument<>(name, (sender, input) -> input, true);
     }
 
     /**
@@ -225,6 +246,17 @@ public class Argument<T> {
         return optional(null);
     }
 
+    /**
+     * 将当前参数标记为贪婪参数（消耗命令末尾剩余的全部 token 并以空格拼接后再交给解析器）。
+     *
+     * @return 当前 Argument 实例，支持链式调用
+     */
+    @NotNull
+    public Argument<T> greedy() {
+        this.greedy = true;
+        return this;
+    }
+
     // ========== 内部处理方法 ==========
 
     /**
@@ -296,5 +328,23 @@ public class Argument<T> {
      */
     public T getDefaultValue() {
         return defaultValue;
+    }
+
+    /**
+     * 检查是否为贪婪参数（消耗命令末尾剩余全部 token）。
+     *
+     * @return 如果为贪婪参数返回 {@code true}
+     */
+    public boolean isGreedy() {
+        return greedy;
+    }
+
+    /**
+     * 检查是否显式配置了自定义 Tab 补全提供器。
+     *
+     * @return 是否已配置自定义补全提供器
+     */
+    public boolean hasSuggestionProvider() {
+        return suggestionProvider != null;
     }
 }

@@ -7,6 +7,9 @@ import cn.yvmou.ylib.database.DatabaseConfig;
 import cn.yvmou.ylib.logger.Logger;
 import cn.yvmou.ylib.message.MessageService;
 import cn.yvmou.ylib.message.MessageSettings;
+import cn.yvmou.ylib.messaging.CrossServerBus;
+import cn.yvmou.ylib.messaging.CrossServerConfig;
+import cn.yvmou.ylib.module.ModuleManager;
 import cn.yvmou.ylib.scheduler.UniversalScheduler;
 import cn.yvmou.ylib.scheduler.UniversalSchedulerProvider;
 import org.bukkit.plugin.Plugin;
@@ -93,6 +96,8 @@ public class YLib {
     private Logger logger;
     private volatile MessageService messageService;
     private volatile Database database;
+    private volatile ModuleManager moduleManager;
+    private volatile CrossServerBus crossServerBus;
     private YLibServices services;
 
     private YLib(@NotNull JavaPlugin plugin, @Nullable UniversalScheduler schedulerOverride) throws YLibException {
@@ -243,6 +248,81 @@ public class YLib {
             throw new IllegalStateException("Database has not been created yet. Call createDatabase(config) first.");
         }
         return db;
+    }
+
+    // ========= 模块容器 =========
+
+    /**
+     * 创建默认全关闭（{@code defaultEnabled = false}）的轻量模块管理器；首个创建的实例会被缓存。
+     */
+    @NotNull
+    public ModuleManager createModuleManager() {
+        return createModuleManager(false);
+    }
+
+    /**
+     * 创建轻量模块管理器；首个创建的实例会被缓存并可通过 {@link #getModuleManager()} 获取。
+     *
+     * @param defaultEnabled 未在配置中显式指定开关时的默认启用策略（推荐 {@code false}）
+     */
+    @NotNull
+    public ModuleManager createModuleManager(boolean defaultEnabled) {
+        ModuleManager manager = services.createModuleManager(
+                plugin, logger, commandManager, this::getScheduler, defaultEnabled);
+        if (moduleManager == null) {
+            moduleManager = manager;
+        }
+        return manager;
+    }
+
+    /**
+     * 获取首个通过 {@link #createModuleManager()} 创建的模块管理器；若尚未创建则按默认全关闭自动初始化一个。
+     */
+    @NotNull
+    public ModuleManager getModuleManager() {
+        ModuleManager manager = moduleManager;
+        if (manager == null) {
+            synchronized (this) {
+                manager = moduleManager;
+                if (manager == null) {
+                    manager = createModuleManager(false);
+                }
+            }
+        }
+        return manager;
+    }
+
+    // ========= 跨服消息总线 =========
+
+    /**
+     * 创建跨服消息总线（{@code MYSQL_POLL} 模式下自动复用已创建的 {@link #getDatabase()}）；
+     * 首个创建的实例会被缓存并可通过 {@link #getCrossServerBus()} 获取。
+     */
+    @NotNull
+    public CrossServerBus createCrossServerBus(@NotNull CrossServerConfig config) {
+        return createCrossServerBus(config, this.database);
+    }
+
+    /**
+     * 创建跨服消息总线，并显式指定 {@code MYSQL_POLL} 模式使用的数据库实例。
+     */
+    @NotNull
+    public CrossServerBus createCrossServerBus(@NotNull CrossServerConfig config, @Nullable Database databaseOverride) {
+        CrossServerBus bus = services.createCrossServerBus(
+                plugin, config, getScheduler(), databaseOverride, logger);
+        if (crossServerBus == null) {
+            crossServerBus = bus;
+        }
+        return bus;
+    }
+
+    @NotNull
+    public CrossServerBus getCrossServerBus() {
+        CrossServerBus bus = crossServerBus;
+        if (bus == null) {
+            throw new IllegalStateException("CrossServerBus has not been created yet. Call createCrossServerBus(config) first.");
+        }
+        return bus;
     }
 
     // ========= 日志服务 ==========

@@ -24,4 +24,13 @@ public @interface Arg {
      * </p>
      */
     String suggestion() default "";
+
+    /**
+     * 是否为贪婪字符串参数（捕获命令末尾剩余的全部参数并以空格拼接）。
+     * <p>
+     * 仅适用于 {@code String} 类型且必须位于参数链末尾，例如 {@code /msg <player> <message...>}、
+     * {@code /kick <player> [reason...]}。
+     * </p>
+     */
+    boolean greedy() default false;
 }

@@ -7,6 +7,8 @@ import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.concurrent.CompletableFuture;
+
 /**
  * 调度器管理器接口 - 提供统一的调度器管理功能
  *
@@ -276,11 +278,14 @@ public interface UniversalScheduler {
     void cancelTask(UniversalTask universalTask);
 
     /**
-     * 异步传送实体
-     * @param entity 实体
+     * 异步传送实体。
+     *
+     * @param entity   目标实体
      * @param location 目标位置
+     * @return 传送结果 Future（{@code true} 表示成功，{@code false} 表示实体/位置无效或传送被取消/失败）
      */
-    void teleportAsync(Entity entity, Location location);
+    @NotNull
+    CompletableFuture<Boolean> teleportAsync(@NotNull Entity entity, @NotNull Location location);
 
     /**
      * 将非法延迟值钳制为合法值（小于等于 0 视为 1 tick）

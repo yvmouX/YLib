@@ -25,6 +25,7 @@ public final class DatabaseConfig {
     private final String password;
     private final String parameters;
     private final int poolSize;
+    private final long borrowTimeoutMs;
     private final String tablePrefix;
 
     private DatabaseConfig(Builder b) {
@@ -38,6 +39,7 @@ public final class DatabaseConfig {
         this.password = b.password;
         this.parameters = b.parameters;
         this.poolSize = b.poolSize;
+        this.borrowTimeoutMs = b.borrowTimeoutMs;
         this.tablePrefix = b.tablePrefix;
     }
 
@@ -95,6 +97,9 @@ public final class DatabaseConfig {
         String user = mysql == null ? "root" : mysql.getString("username", "root");
         String pass = mysql == null ? "" : mysql.getString("password", "");
         int pool = mysql == null ? 8 : Math.max(1, mysql.getInt("pool-size", 8));
+        long borrowTimeout = mysql == null
+                ? 10000L
+                : Math.max(100L, mysql.getLong("borrow-timeout-ms", mysql.getLong("connection-timeout-ms", 10000L)));
         String params = mysql == null ? DEFAULT_MYSQL_PARAMS : mysql.getString("parameters", DEFAULT_MYSQL_PARAMS);
 
         return new Builder(type)
@@ -106,6 +111,7 @@ public final class DatabaseConfig {
                 .username(user)
                 .password(pass)
                 .poolSize(pool)
+                .borrowTimeoutMs(borrowTimeout)
                 .parameters(params)
                 .tablePrefix(prefix)
                 .build();
@@ -158,6 +164,13 @@ public final class DatabaseConfig {
         return poolSize;
     }
 
+    /**
+     * MySQL 连接池获取连接的最大等待超时时间（毫秒，默认 10000ms）。
+     */
+    public long getBorrowTimeoutMs() {
+        return borrowTimeoutMs;
+    }
+
     @NotNull
     public String getTablePrefix() {
         return tablePrefix;
@@ -174,6 +187,7 @@ public final class DatabaseConfig {
         private String password = "";
         private String parameters = DEFAULT_MYSQL_PARAMS;
         private int poolSize = 8;
+        private long borrowTimeoutMs = 10000L;
         private String tablePrefix = "";
 
         public Builder(@NotNull DatabaseType type) {
@@ -222,6 +236,11 @@ public final class DatabaseConfig {
 
         public Builder poolSize(int poolSize) {
             this.poolSize = Math.max(1, poolSize);
+            return this;
+        }
+
+        public Builder borrowTimeoutMs(long borrowTimeoutMs) {
+            this.borrowTimeoutMs = Math.max(100L, borrowTimeoutMs);
             return this;
         }
 

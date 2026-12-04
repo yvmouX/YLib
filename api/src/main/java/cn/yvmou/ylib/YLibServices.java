@@ -7,9 +7,15 @@ import cn.yvmou.ylib.database.DatabaseConfig;
 import cn.yvmou.ylib.logger.Logger;
 import cn.yvmou.ylib.message.MessageService;
 import cn.yvmou.ylib.message.MessageSettings;
+import cn.yvmou.ylib.messaging.CrossServerBus;
+import cn.yvmou.ylib.messaging.CrossServerConfig;
+import cn.yvmou.ylib.module.ModuleManager;
+import cn.yvmou.ylib.scheduler.UniversalScheduler;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+
+import java.util.function.Supplier;
 
 /**
  * YLib 核心服务的工厂接口。
@@ -28,7 +34,6 @@ public interface YLibServices {
 
     /**
      * 创建多语言消息服务。
-     * default 方法保证第三方 SPI 实现向前兼容（不实现也不会编译失败）。
      */
     default MessageService createMessageService(@NotNull Plugin plugin, @NotNull Logger logger, @NotNull MessageSettings settings) {
         throw new UnsupportedOperationException("This YLibServices provider does not implement createMessageService");
@@ -39,5 +44,31 @@ public interface YLibServices {
      */
     default Database createDatabase(@NotNull DatabaseConfig config, @Nullable Logger logger) {
         throw new UnsupportedOperationException("This YLibServices provider does not implement createDatabase");
+    }
+
+    /**
+     * 创建轻量模块容器（支持默认全关闭、按 ID 启停与资源自动回收）。
+     */
+    default ModuleManager createModuleManager(
+            @NotNull Plugin plugin,
+            @NotNull Logger logger,
+            @NotNull CommandManager commandManager,
+            @NotNull Supplier<UniversalScheduler> schedulerSupplier,
+            boolean defaultEnabled
+    ) {
+        throw new UnsupportedOperationException("This YLibServices provider does not implement createModuleManager");
+    }
+
+    /**
+     * 创建跨服消息总线实例（需调用方自行 {@link CrossServerBus#start()} 与 {@link CrossServerBus#close()}）。
+     */
+    default CrossServerBus createCrossServerBus(
+            @NotNull Plugin plugin,
+            @NotNull CrossServerConfig config,
+            @NotNull UniversalScheduler scheduler,
+            @Nullable Database database,
+            @Nullable Logger logger
+    ) {
+        throw new UnsupportedOperationException("This YLibServices provider does not implement createCrossServerBus");
     }
 }

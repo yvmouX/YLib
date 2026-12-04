@@ -13,6 +13,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -482,15 +483,29 @@ public class TestScheduler implements UniversalScheduler {
     }
 
     @Override
-    public void teleportAsync(Entity entity, Location location) {
+    @NotNull
+    public CompletableFuture<Boolean> teleportAsync(@NotNull final Entity entity, @NotNull final Location location) {
+        final CompletableFuture<Boolean> future = new CompletableFuture<Boolean>();
+        if (entity == null || location == null || isEntityRetired(entity)) {
+            dispatches.add(new Dispatch(Scope.TELEPORT, null, location, entity, 0L, 0L, false, false, currentTick.get()));
+            future.complete(Boolean.FALSE);
+            return future;
+        }
         schedule(Scope.TELEPORT, null, location, entity, new Runnable() {
             @Override
             public void run() {
-                if (entity != null && location != null) {
-                    entity.teleport(location);
+                if (isEntityRetired(entity)) {
+                    future.complete(Boolean.FALSE);
+                    return;
+                }
+                try {
+                    future.complete(entity.teleport(location));
+                } catch (Throwable ex) {
+                    future.completeExceptionally(ex);
                 }
             }
         }, null, 0L, 0L, false, false);
+        return future;
     }
 
     // ==================== 内部调度执行 ====================

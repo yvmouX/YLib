@@ -10,6 +10,8 @@ import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.concurrent.CompletableFuture;
+
 /**
  * Folia调度器管理器实现
  *
@@ -228,7 +230,12 @@ public class FoliaScheduler implements UniversalScheduler {
     }
 
     @Override
-    public void teleportAsync(Entity entity, Location location) {
-        entity.teleportAsync(location);
+    @NotNull
+    public CompletableFuture<Boolean> teleportAsync(@NotNull Entity entity, @NotNull Location location) {
+        if (entity == null || location == null) {
+            return CompletableFuture.completedFuture(Boolean.FALSE);
+        }
+        CompletableFuture<Boolean> future = entity.teleportAsync(location);
+        return future != null ? future : CompletableFuture.completedFuture(Boolean.FALSE);
     }
 }

@@ -125,10 +125,11 @@ public class AnnotationParser {
     private static void parseSubCommand(CommandNode root, Object instance, Method method, SubCommand annotation) {
         // 1. 沿路径获取/创建节点；<占位符> 段绑定到方法上对应的 @Arg 参数，并记录已消费的参数名
         Set<String> consumedArgs = new HashSet<>();
-        CommandNode subCommandNode = getOrCreateSubCommandNode(root, annotation.value(), instance, method, consumedArgs);
+        List<CommandNode> pathNodes = new ArrayList<>();
+        CommandNode subCommandNode = getOrCreateSubCommandNode(root, annotation.value(), instance, method, consumedArgs, pathNodes);
 
         // 2. 追加路径中未出现的 @Arg 参数节点，并沿节点链绑定执行器
-        bindArgumentsAndExecutor(subCommandNode, instance, method, consumedArgs);
+        bindArgumentsAndExecutor(subCommandNode, instance, method, consumedArgs, pathNodes);
 
         // 3. 配置权限与描述（在 subCommandNode 路径下的所有节点上生效）
         configureNode(subCommandNode, annotation);
@@ -142,7 +143,7 @@ public class AnnotationParser {
      * </p>
      */
     private static CommandNode getOrCreateSubCommandNode(CommandNode root, String commandValue) {
-        return getOrCreateSubCommandNode(root, commandValue, null, null, null);
+        return getOrCreateSubCommandNode(root, commandValue, null, null, null, null);
     }
 
     /**
@@ -151,8 +152,12 @@ public class AnnotationParser {
      * {@code @Arg} 参数（其次按参数名匹配），并把参数名记入 consumedArgs。
      */
     private static CommandNode getOrCreateSubCommandNode(CommandNode root, String commandValue,
-                                                         Object instance, Method method, Set<String> consumedArgs) {
+                                                         Object instance, Method method, Set<String> consumedArgs,
+                                                         List<CommandNode> pathNodes) {
         String subCommandName = commandValue.trim();
+        if (pathNodes != null) {
+            pathNodes.add(root);
+        }
 
         // 支持主命令默认执行逻辑：当 @SubCommand("") 时，直接在 root 上操作
         if (subCommandName.isEmpty()) {
@@ -163,7 +168,12 @@ public class AnnotationParser {
         String[] parts = subCommandName.split("\\s+");
         CommandNode currentNode = root;
 
-        for (String part : parts) {
+        for (int i = 0; i < parts.length; i++) {
+            String part = parts[i];
+            if (currentNode.isArgument() && currentNode.getArgument().isGreedy()) {
+                throw new IllegalArgumentException("Greedy argument '<" + currentNode.getArgument().getName()
+                        + ">' must be the last segment in @SubCommand(\"" + commandValue + "\")");
+            }
             if (isPlaceholder(part)) {
                 String argName = part.substring(1, part.length() - 1);
                 Argument<?> argument = null;
@@ -185,6 +195,9 @@ public class AnnotationParser {
             } else {
                 currentNode = getOrAddChild(currentNode, CommandNode.literal(part));
             }
+            if (pathNodes != null) {
+                pathNodes.add(currentNode);
+            }
         }
 
         return currentNode;
@@ -202,7 +215,8 @@ public class AnnotationParser {
      * 路径占位符已消费全部参数时，执行器绑定在路径末端节点上。
      * </p>
      */
-    private static void bindArgumentsAndExecutor(CommandNode startNode, Object instance, Method method, Set<String> consumedArgs) {
+    private static void bindArgumentsAndExecutor(CommandNode startNode, Object instance, Method method,
+                                                 Set<String> consumedArgs, List<CommandNode> pathNodes) {
         List<CommandNode> chain = new ArrayList<>();
         CommandNode currentNode = startNode;
 
@@ -210,6 +224,11 @@ public class AnnotationParser {
             Arg argAnnotation = parameter.getAnnotation(Arg.class);
             if (argAnnotation == null || consumedArgs.contains(argAnnotation.value())) {
                 continue;
+            }
+            if (currentNode.isArgument() && currentNode.getArgument().isGreedy()) {
+                throw new IllegalArgumentException("Greedy argument '<" + currentNode.getArgument().getName()
+                        + ">' must be the last parameter in "
+                        + method.getDeclaringClass().getSimpleName() + "#" + method.getName());
             }
             Argument<?> argument = buildArgumentForParam(instance, method, argAnnotation.value());
             if (argument == null) {
@@ -219,9 +238,20 @@ public class AnnotationParser {
             chain.add(currentNode);
         }
 
+        CommandExecutor executor = createExecutor(instance, method);
         if (chain.isEmpty()) {
-            // 无命令参数（或全部由路径占位符消费）：路径末端即可执行
-            startNode.executes(createExecutor(instance, method));
+            // 无命令参数（或全部由路径占位符消费）：路径末端即可执行；若路径末端有连续可选参数占位符，同步绑定到其前驱节点
+            startNode.executes(executor);
+            if (pathNodes != null) {
+                for (int i = pathNodes.size() - 1; i >= 1; i--) {
+                    CommandNode node = pathNodes.get(i);
+                    if (node.isArgument() && node.getArgument().isOptional()) {
+                        pathNodes.get(i - 1).executes(executor);
+                    } else {
+                        break;
+                    }
+                }
+            }
             return;
         }
 
@@ -229,12 +259,22 @@ public class AnnotationParser {
             boolean last = i == chain.size() - 1;
             boolean nextOptional = !last && chain.get(i + 1).getArgument().isOptional();
             if (last || nextOptional) {
-                chain.get(i).executes(createExecutor(instance, method));
+                chain.get(i).executes(executor);
             }
         }
-        // 链首参数可选：不带任何参数也应能执行
+        // 链首参数可选：不带任何参数也应能执行（同时向路径尾部的可选占位符前驱回溯）
         if (chain.get(0).getArgument().isOptional()) {
-            startNode.executes(createExecutor(instance, method));
+            startNode.executes(executor);
+            if (pathNodes != null) {
+                for (int i = pathNodes.size() - 1; i >= 1; i--) {
+                    CommandNode node = pathNodes.get(i);
+                    if (node.isArgument() && node.getArgument().isOptional()) {
+                        pathNodes.get(i - 1).executes(executor);
+                    } else {
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -293,7 +333,17 @@ public class AnnotationParser {
             if (!byAnnotation && !byName) {
                 continue;
             }
-            Argument<?> argument = createArgumentForType(parameter.getType(), argName);
+            Argument<?> argument;
+            if (argAnnotation != null && argAnnotation.greedy()) {
+                if (parameter.getType() != String.class) {
+                    throw new IllegalArgumentException("Greedy @Arg '" + argName + "' in "
+                            + method.getDeclaringClass().getSimpleName() + "#" + method.getName()
+                            + " must be of type String, got: " + parameter.getType().getName());
+                }
+                argument = Argument.greedyString(argName);
+            } else {
+                argument = createArgumentForType(parameter.getType(), argName);
+            }
             if (argAnnotation != null && !argAnnotation.suggestion().isEmpty()) {
                 SuggestionProvider provider = createSuggestionProvider(instance, argAnnotation.suggestion());
                 if (provider != null) {

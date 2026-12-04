@@ -11,30 +11,46 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 
 /**
  * {@link Database} 的默认实现：
  * <ul>
  *   <li>SQLite：单连接 + WAL + busy_timeout + 同步串行，杜绝多线程 SQLITE_BUSY；</li>
- *   <li>MySQL：轻量连接池 + {@link Connection#isValid(int)} 探活与自动重连。</li>
+ *   <li>MySQL：基于公平 {@link Semaphore} 并发上限与获取超时的轻量连接池 + {@link Connection#isValid(int)} 探活与自动重连。</li>
  * </ul>
  */
 public final class DatabaseImpl implements Database {
 
+    @FunctionalInterface
+    interface ConnectionFactory {
+        Connection create() throws SQLException;
+    }
+
     private final DatabaseConfig config;
     @Nullable
     private final Logger logger;
+    @Nullable
+    private final ConnectionFactory connectionFactoryOverride;
 
     private final Object sqliteLock = new Object();
     private final Deque<Connection> mysqlPool = new ArrayDeque<Connection>();
+    private final Semaphore mysqlPermits;
 
     private volatile boolean open;
     private String jdbcUrl;
     private Connection sqliteConn;
 
     public DatabaseImpl(@NotNull DatabaseConfig config, @Nullable Logger logger) {
+        this(config, logger, null);
+    }
+
+    DatabaseImpl(@NotNull DatabaseConfig config, @Nullable Logger logger, @Nullable ConnectionFactory connectionFactoryOverride) {
         this.config = config;
         this.logger = logger;
+        this.connectionFactoryOverride = connectionFactoryOverride;
+        this.mysqlPermits = new Semaphore(config.getPoolSize(), true);
     }
 
     @Override
@@ -65,29 +81,43 @@ public final class DatabaseImpl implements Database {
             return;
         }
         if (isMysql()) {
-            loadDriver("com.mysql.cj.jdbc.Driver");
-            String params = config.getParameters();
-            this.jdbcUrl = "jdbc:mysql://" + config.getHost() + ":" + config.getPort() + "/" + config.getDatabase()
-                    + (params.isEmpty() ? "" : "?" + params);
-            // 立即建立并归还一条连接以验证凭据与连通性
-            Connection probe = createConnection();
-            releaseMysql(probe);
+            if (connectionFactoryOverride == null) {
+                loadDriver("com.mysql.cj.jdbc.Driver");
+                String params = config.getParameters();
+                this.jdbcUrl = "jdbc:mysql://" + config.getHost() + ":" + config.getPort() + "/" + config.getDatabase()
+                        + (params.isEmpty() ? "" : "?" + params);
+            }
+            // 立即建立并归还一条连接以验证凭据与连通性（受 Semaphore 许可管辖）
+            Connection probe = borrowMysql();
+            try {
+                // 标记 open 为 true 后再归还到连接池，避免 releaseMysql 认为未开启而直接关闭探针连接
+                this.open = true;
+                releaseMysql(probe);
+            } catch (Throwable ex) {
+                this.open = false;
+                closeQuietly(probe);
+                throw ex;
+            } finally {
+                mysqlPermits.release();
+            }
         } else {
-            loadDriver("org.sqlite.JDBC");
-            File file = config.getSqliteFile();
-            if (file == null) {
-                throw new SQLException("SQLite file must not be null");
+            if (connectionFactoryOverride == null) {
+                loadDriver("org.sqlite.JDBC");
+                File file = config.getSqliteFile();
+                if (file == null) {
+                    throw new SQLException("SQLite file must not be null");
+                }
+                File parent = file.getParentFile();
+                if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                    throw new SQLException("Failed to create directory: " + parent.getAbsolutePath());
+                }
+                this.jdbcUrl = "jdbc:sqlite:" + file.getAbsolutePath() + "?busy_timeout=" + config.getBusyTimeoutMs();
             }
-            File parent = file.getParentFile();
-            if (parent != null && !parent.exists() && !parent.mkdirs()) {
-                throw new SQLException("Failed to create directory: " + parent.getAbsolutePath());
-            }
-            this.jdbcUrl = "jdbc:sqlite:" + file.getAbsolutePath() + "?busy_timeout=" + config.getBusyTimeoutMs();
             synchronized (sqliteLock) {
                 this.sqliteConn = openSqliteConnection();
             }
+            this.open = true;
         }
-        this.open = true;
         if (logger != null) {
             logger.info("Database connected: " + describe());
         }
@@ -110,10 +140,14 @@ public final class DatabaseImpl implements Database {
                 broken = !isAlive(conn);
                 throw ex;
             } finally {
-                if (broken) {
-                    closeQuietly(conn);
-                } else {
-                    releaseMysql(conn);
+                try {
+                    if (broken) {
+                        closeQuietly(conn);
+                    } else {
+                        releaseMysql(conn);
+                    }
+                } finally {
+                    mysqlPermits.release();
                 }
             }
         }
@@ -135,10 +169,14 @@ public final class DatabaseImpl implements Database {
                 broken = !isAlive(conn);
                 throw ex;
             } finally {
-                if (broken) {
-                    closeQuietly(conn);
-                } else {
-                    releaseMysql(conn);
+                try {
+                    if (broken) {
+                        closeQuietly(conn);
+                    } else {
+                        releaseMysql(conn);
+                    }
+                } finally {
+                    mysqlPermits.release();
                 }
             }
         }
@@ -214,19 +252,45 @@ public final class DatabaseImpl implements Database {
         return conn;
     }
 
+    /**
+     * 受 {@link Semaphore} 并发连接上限与超时保护的 MySQL 连接借用。
+     * 调用方必须在 {@code finally} 中归还连接并释放一次 {@code mysqlPermits}。
+     */
     private Connection borrowMysql() throws SQLException {
-        while (true) {
-            Connection conn;
-            synchronized (mysqlPool) {
-                conn = mysqlPool.pollFirst();
+        boolean acquired;
+        try {
+            acquired = mysqlPermits.tryAcquire(config.getBorrowTimeoutMs(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new SQLException("Interrupted while waiting for MySQL connection", ex);
+        }
+        if (!acquired) {
+            throw new SQLException("Timed out after " + config.getBorrowTimeoutMs()
+                    + "ms waiting for MySQL connection (poolSize=" + config.getPoolSize() + ")");
+        }
+        try {
+            while (true) {
+                Connection conn;
+                synchronized (mysqlPool) {
+                    conn = mysqlPool.pollFirst();
+                }
+                if (conn == null) {
+                    return createConnection();
+                }
+                if (isAlive(conn)) {
+                    return conn;
+                }
+                closeQuietly(conn);
             }
-            if (conn == null) {
-                return createConnection();
+        } catch (Throwable ex) {
+            mysqlPermits.release();
+            if (ex instanceof SQLException) {
+                throw (SQLException) ex;
             }
-            if (isAlive(conn)) {
-                return conn;
+            if (ex instanceof RuntimeException) {
+                throw (RuntimeException) ex;
             }
-            closeQuietly(conn);
+            throw new SQLException("Failed to acquire MySQL connection", ex);
         }
     }
 
@@ -244,6 +308,9 @@ public final class DatabaseImpl implements Database {
     }
 
     private Connection createConnection() throws SQLException {
+        if (connectionFactoryOverride != null) {
+            return connectionFactoryOverride.create();
+        }
         if (isMysql()) {
             return DriverManager.getConnection(jdbcUrl, config.getUsername(), config.getPassword());
         }

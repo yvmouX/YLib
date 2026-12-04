@@ -12,9 +12,17 @@ import cn.yvmou.ylib.logger.LoggerImpl;
 import cn.yvmou.ylib.message.MessageService;
 import cn.yvmou.ylib.message.MessageServiceImpl;
 import cn.yvmou.ylib.message.MessageSettings;
+import cn.yvmou.ylib.messaging.CrossServerBus;
+import cn.yvmou.ylib.messaging.CrossServerBusFactory;
+import cn.yvmou.ylib.messaging.CrossServerConfig;
+import cn.yvmou.ylib.module.ModuleManager;
+import cn.yvmou.ylib.module.ModuleManagerImpl;
+import cn.yvmou.ylib.scheduler.UniversalScheduler;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+
+import java.util.function.Supplier;
 
 /**
  * core 模块对 {@link YLibServices} 的默认实现，通过 ServiceLoader 注册。
@@ -44,5 +52,27 @@ public class CoreServices implements YLibServices {
     @Override
     public Database createDatabase(@NotNull DatabaseConfig config, @Nullable Logger logger) {
         return new DatabaseImpl(config, logger);
+    }
+
+    @Override
+    public ModuleManager createModuleManager(
+            @NotNull Plugin plugin,
+            @NotNull Logger logger,
+            @NotNull CommandManager commandManager,
+            @NotNull Supplier<UniversalScheduler> schedulerSupplier,
+            boolean defaultEnabled
+    ) {
+        return new ModuleManagerImpl(plugin, logger, commandManager, schedulerSupplier, defaultEnabled);
+    }
+
+    @Override
+    public CrossServerBus createCrossServerBus(
+            @NotNull Plugin plugin,
+            @NotNull CrossServerConfig config,
+            @NotNull UniversalScheduler scheduler,
+            @Nullable Database database,
+            @Nullable Logger logger
+    ) {
+        return CrossServerBusFactory.create(plugin, config, scheduler, database, logger);
     }
 }

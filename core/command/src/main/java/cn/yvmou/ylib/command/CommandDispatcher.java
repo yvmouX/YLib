@@ -26,51 +26,78 @@ public class CommandDispatcher {
             String currentArg = args[argIndex];
             boolean matched = false;
             CommandParseException parseFailure = null;
+            CommandNode deniedNode = null;
 
-            // 查找匹配的子节点
+            // 1. 优先匹配精确字面量（防止参数节点或贪婪参数吞掉子命令字面量）
             for (CommandNode child : currentNode.getChildren()) {
-                // 检查节点是否启用
-                if (!child.isEnabled()) continue;
-                
-                // 1. 匹配 Literal
-                if (child.isLiteral() && child.getLiteral().equalsIgnoreCase(currentArg)) {
-                    // 权限和需求检查
+                if (!child.isEnabled() || !child.isLiteral()) continue;
+                if (child.getLiteral().equalsIgnoreCase(currentArg)) {
                     if (!validatePermissionAndConditions(sender, child)) return;
-
                     currentNode = child;
                     matched = true;
                     argIndex++;
                     break;
                 }
+            }
 
-                // 2. 匹配 Argument
-                if (child.isArgument()) {
+            // 2. 匹配非贪婪参数节点
+            if (!matched) {
+                for (CommandNode child : currentNode.getChildren()) {
+                    if (!child.isEnabled() || !child.isArgument() || child.getArgument().isGreedy()) continue;
+                    if (!hasPermission(sender, child) || !hasRequirement(sender, child)) {
+                        if (deniedNode == null) {
+                            deniedNode = child;
+                        }
+                        continue;
+                    }
                     try {
-                        // 权限和需求检查
-                        if (!validatePermissionAndConditions(sender, child)) return;
-
-                        // 解析参数
                         Argument<?> argument = child.getArgument();
                         Object value = argument.parse(sender, currentArg);
                         parsedArgs.put(argument.getName(), value);
-                        parsedArguments.add(argument); // Add to list
-                        
+                        parsedArguments.add(argument);
+
                         currentNode = child;
                         matched = true;
                         argIndex++;
                         break;
                     } catch (CommandParseException error) {
-                        // 如果解析失败，尝试下一个子节点（可能是 Literal 或其他 Argument）；
-                        // 记住原因，最终报错时带上，免得「玩家不在线」被说成「未知参数」
                         parseFailure = error;
                     }
                 }
             }
 
-            // 但凡有一个字面量/参数没有匹配成功，就抛出未知参数错误，退出整个循环并终止代码，而不是继续匹配。
+            // 3. 匹配贪婪参数节点（捕获剩余全部 token 并以空格拼接）
             if (!matched) {
-                // 如果当前节点有 Executor 且参数已用尽，则执行（但这在 while 循环里通常意味着参数多余）
-                // 这里简单处理：抛出未知命令/参数错误；有具体解析失败原因时一并带上，便于排查
+                for (CommandNode child : currentNode.getChildren()) {
+                    if (!child.isEnabled() || !child.isArgument() || !child.getArgument().isGreedy()) continue;
+                    if (!hasPermission(sender, child) || !hasRequirement(sender, child)) {
+                        if (deniedNode == null) {
+                            deniedNode = child;
+                        }
+                        continue;
+                    }
+                    try {
+                        Argument<?> argument = child.getArgument();
+                        String joined = joinArgs(args, argIndex);
+                        Object value = argument.parse(sender, joined);
+                        parsedArgs.put(argument.getName(), value);
+                        parsedArguments.add(argument);
+
+                        currentNode = child;
+                        matched = true;
+                        argIndex = args.length;
+                        break;
+                    } catch (CommandParseException error) {
+                        parseFailure = error;
+                    }
+                }
+            }
+
+            if (!matched) {
+                if (deniedNode != null && parseFailure == null) {
+                    validatePermissionAndConditions(sender, deniedNode);
+                    return;
+                }
                 if (parseFailure != null && parseFailure.getMessage() != null) {
                     throw new CommandParseException("未知参数: " + currentArg + "（" + parseFailure.getMessage() + "）");
                 }
@@ -78,13 +105,8 @@ public class CommandDispatcher {
             }
         }
 
-        // 所有参数处理完毕，为未提供的可选参数填充默认值
-        for (CommandNode child : currentNode.getChildren()) {
-            if (child.isArgument() && child.getArgument().isOptional()
-                    && !parsedArgs.containsKey(child.getArgument().getName())) {
-                parsedArgs.put(child.getArgument().getName(), child.getArgument().getDefaultValue());
-            }
-        }
+        // 所有参数处理完毕，递归为未提供的可选参数链填充默认值
+        fillOptionalDefaults(currentNode, parsedArgs);
 
         // 检查当前节点是否有 Executor
         if (currentNode.getExecutor() == null) {
@@ -105,6 +127,9 @@ public class CommandDispatcher {
         if (args == null || args.length == 0) {
             return Collections.emptyList();
         }
+        if (!root.isEnabled() || !hasPermission(sender, root) || !hasRequirement(sender, root)) {
+            return Collections.emptyList();
+        }
 
         CommandNode currentNode = root;
         int argIndex = 0;
@@ -114,28 +139,44 @@ public class CommandDispatcher {
             String currentArg = args[argIndex];
             boolean matched = false;
 
+            // 1. 优先匹配字面量
             for (CommandNode child : currentNode.getChildren()) {
-                if (child.isLiteral() && child.getLiteral().equalsIgnoreCase(currentArg)) {
-                    if (hasPermission(sender, child)) {
+                if (!child.isEnabled() || !child.isLiteral()) continue;
+                if (child.getLiteral().equalsIgnoreCase(currentArg)
+                        && hasPermission(sender, child) && hasRequirement(sender, child)) {
+                    currentNode = child;
+                    matched = true;
+                    break;
+                }
+            }
+
+            // 2. 匹配非贪婪参数
+            if (!matched) {
+                for (CommandNode child : currentNode.getChildren()) {
+                    if (!child.isEnabled() || !child.isArgument() || child.getArgument().isGreedy()) continue;
+                    if (!hasPermission(sender, child) || !hasRequirement(sender, child)) continue;
+                    try {
+                        child.getArgument().parse(sender, currentArg);
                         currentNode = child;
                         matched = true;
                         break;
-                    }
-                }
-                if (child.isArgument()) {
-                    try {
-                        child.getArgument().parse(sender, currentArg);
-                        if (hasPermission(sender, child)) {
-                            currentNode = child;
-                            matched = true;
-                            break;
-                        }
                     } catch (CommandParseException ignored) {
                     }
                 }
             }
 
+            // 3. 命中贪婪参数：后续所有 token 均属于该参数本身
             if (!matched) {
+                for (CommandNode child : currentNode.getChildren()) {
+                    if (!child.isEnabled() || !child.isArgument() || !child.getArgument().isGreedy()) continue;
+                    if (!hasPermission(sender, child) || !hasRequirement(sender, child)) continue;
+                    Argument<?> greedyArg = child.getArgument();
+                    if (!greedyArg.hasSuggestionProvider()) {
+                        return Collections.emptyList();
+                    }
+                    CommandContext partialContext = new CommandContext(sender, Collections.emptyMap(), args, "");
+                    return greedyArg.suggest(sender, partialContext, args[args.length - 1]);
+                }
                 return Collections.emptyList();
             }
             argIndex++;
@@ -144,27 +185,42 @@ public class CommandDispatcher {
         // 当前 args[args.length - 1] 是正在输入的参数
         String currentInput = args[args.length - 1];
         List<String> completions = new ArrayList<>();
-
-        // 临时 Context，仅包含前面的参数
-        // 注意：这里无法获取完整的 parsedArgs，因为前面的参数可能没解析保存
-        // 为了简化，Tab补全时的 Context 可能不包含参数值，或者需要重构解析逻辑以支持部分解析
         CommandContext partialContext = new CommandContext(sender, Collections.emptyMap(), args, "");
 
         for (CommandNode child : currentNode.getChildren()) {
-            if (!hasPermission(sender, child)) continue;
-            if (!child.isEnabled()) continue;
+            if (!child.isEnabled() || !hasPermission(sender, child) || !hasRequirement(sender, child)) continue;
 
             if (child.isLiteral()) {
                 if (child.getLiteral().toLowerCase().startsWith(currentInput.toLowerCase())) {
                     completions.add(child.getLiteral());
                 }
             } else if (child.isArgument()) {
-                // 参数补全
                 completions.addAll(child.getArgument().suggest(sender, partialContext, currentInput));
             }
         }
 
         return completions;
+    }
+
+    private static String joinArgs(String[] args, int fromIndex) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = fromIndex; i < args.length; i++) {
+            if (i > fromIndex) {
+                sb.append(' ');
+            }
+            sb.append(args[i]);
+        }
+        return sb.toString();
+    }
+
+    private static void fillOptionalDefaults(CommandNode node, Map<String, Object> parsedArgs) {
+        for (CommandNode child : node.getChildren()) {
+            if (child.isArgument() && child.getArgument().isOptional()
+                    && !parsedArgs.containsKey(child.getArgument().getName())) {
+                parsedArgs.put(child.getArgument().getName(), child.getArgument().getDefaultValue());
+                fillOptionalDefaults(child, parsedArgs);
+            }
+        }
     }
 
     /*

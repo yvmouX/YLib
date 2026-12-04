@@ -11,6 +11,7 @@ import org.bukkit.scheduler.BukkitTask;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -258,12 +259,26 @@ public class SpigotScheduler implements UniversalScheduler {
     }
 
     @Override
-    public void teleportAsync(Entity entity, Location location) {
-        runTask(entity, new Runnable() {
+    @NotNull
+    public CompletableFuture<Boolean> teleportAsync(@NotNull final Entity entity, @NotNull final Location location) {
+        if (entity == null || location == null || isEntityRetired(entity)) {
+            return CompletableFuture.completedFuture(Boolean.FALSE);
+        }
+        final CompletableFuture<Boolean> future = new CompletableFuture<Boolean>();
+        scheduler.runTask(plugin, new Runnable() {
             @Override
             public void run() {
-                entity.teleport(location);
+                if (isEntityRetired(entity)) {
+                    future.complete(Boolean.FALSE);
+                    return;
+                }
+                try {
+                    future.complete(entity.teleport(location));
+                } catch (Throwable ex) {
+                    future.completeExceptionally(ex);
+                }
             }
         });
+        return future;
     }
 }

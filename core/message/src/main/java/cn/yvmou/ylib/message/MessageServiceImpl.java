@@ -3,6 +3,7 @@ package cn.yvmou.ylib.message;
 import cn.yvmou.ylib.logger.Logger;
 import cn.yvmou.ylib.text.TextRenderer;
 import cn.yvmou.ylib.utils.LegacyCodes;
+import net.kyori.adventure.text.Component;
 import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -17,8 +18,9 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -33,6 +35,8 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public class MessageServiceImpl implements MessageService {
 
+    private static final boolean ADVENTURE_AVAILABLE = detectAdventure();
+
     private final Plugin plugin;
     private final Logger logger;
     private final MessageSettings settings;
@@ -41,9 +45,9 @@ public class MessageServiceImpl implements MessageService {
     private volatile String currentLanguage;
 
     /** 用户文件（数据文件夹语言目录），按语言代码缓存 */
-    private final Map<String, FileConfiguration> userConfigs = new ConcurrentHashMap<>();
+    private final Map<String, FileConfiguration> userConfigs = new ConcurrentHashMap<String, FileConfiguration>();
     /** jar 内默认文件，按语言代码缓存 */
-    private final Map<String, FileConfiguration> defaultConfigs = new ConcurrentHashMap<>();
+    private final Map<String, FileConfiguration> defaultConfigs = new ConcurrentHashMap<String, FileConfiguration>();
 
     public MessageServiceImpl(@NotNull Plugin plugin, @NotNull Logger logger, @NotNull MessageSettings settings) {
         this.plugin = plugin;
@@ -98,8 +102,94 @@ public class MessageServiceImpl implements MessageService {
     }
 
     @Override
+    @NotNull
+    public Component component(@NotNull String key, @NotNull Object... args) {
+        return resolveComponent(currentLanguage, key, args);
+    }
+
+    @Override
+    @NotNull
+    public Component component(@NotNull CommandSender sender, @NotNull String key, @NotNull Object... args) {
+        return resolveComponent(resolveLanguage(sender), key, args);
+    }
+
+    @Override
+    public void sendComponent(@NotNull CommandSender sender, @NotNull Component component) {
+        if (ADVENTURE_AVAILABLE && AdventureSupport.trySendComponent(sender, component)) {
+            return;
+        }
+        sender.sendMessage(AdventureSupport.serializeLegacy(component));
+    }
+
+    @Override
+    public void sendActionBar(@NotNull Player player, @NotNull String key, @NotNull Object... args) {
+        String lang = resolveLanguage(player);
+        if (ADVENTURE_AVAILABLE) {
+            String rawTemplate = lookupRaw(lang, key);
+            if (rawTemplate != null) {
+                if (AdventureSupport.sendActionBar(player, rawTemplate, args)) {
+                    return;
+                }
+                sendLegacyActionBar(player, AdventureSupport.renderTemplateLegacy(rawTemplate, args));
+                return;
+            }
+        }
+        sendLegacyActionBar(player, resolveMessage(lang, key, args));
+    }
+
+    @Override
+    public void sendActionBarRaw(@NotNull Player player, @NotNull String message) {
+        if (ADVENTURE_AVAILABLE) {
+            if (AdventureSupport.sendActionBar(player, message)) {
+                return;
+            }
+            sendLegacyActionBar(player, AdventureSupport.renderTemplateLegacy(message));
+            return;
+        }
+        sendLegacyActionBar(player, colorize(message));
+    }
+
+    @Override
+    public void sendTitle(
+            @NotNull Player player,
+            @Nullable String titleKey,
+            @Nullable String subtitleKey,
+            int fadeInTicks,
+            int stayTicks,
+            int fadeOutTicks,
+            @NotNull Object... args
+    ) {
+        String lang = resolveLanguage(player);
+        boolean hasTitle = titleKey != null && !titleKey.isEmpty();
+        boolean hasSubtitle = subtitleKey != null && !subtitleKey.isEmpty();
+
+        if (ADVENTURE_AVAILABLE) {
+            String titleRaw = hasTitle ? resolveRawOrMissing(lang, titleKey) : "";
+            String subRaw = hasSubtitle ? resolveRawOrMissing(lang, subtitleKey) : "";
+            if (AdventureSupport.sendTitle(player, hasTitle ? titleRaw : null, hasSubtitle ? subRaw : null,
+                    fadeInTicks, stayTicks, fadeOutTicks, args)) {
+                return;
+            }
+            String legacyTitle = hasTitle ? AdventureSupport.renderTemplateLegacy(titleRaw, args) : "";
+            String legacySub = hasSubtitle ? AdventureSupport.renderTemplateLegacy(subRaw, args) : "";
+            player.sendTitle(legacyTitle, legacySub, fadeInTicks, stayTicks, fadeOutTicks);
+            return;
+        }
+        String legacyTitle = hasTitle ? resolveMessage(lang, titleKey, args) : "";
+        String legacySub = hasSubtitle ? resolveMessage(lang, subtitleKey, args) : "";
+        player.sendTitle(legacyTitle, legacySub, fadeInTicks, stayTicks, fadeOutTicks);
+    }
+
+    @Override
     public void send(@NotNull CommandSender sender, @NotNull String key, @NotNull Object... args) {
         String lang = resolveLanguage(sender);
+        if (ADVENTURE_AVAILABLE && AdventureSupport.supportsSendComponent(sender)) {
+            String bodyRaw = resolveRawOrMissing(lang, key);
+            String prefixRaw = settings.getPrefixKey() == null ? null : lookupRaw(lang, settings.getPrefixKey());
+            if (AdventureSupport.sendPrefixed(sender, prefixRaw, bodyRaw, args)) {
+                return;
+            }
+        }
         String message = resolveMessage(lang, key, args);
         String prefix = settings.getPrefixKey() == null ? "" : lookupOrEmpty(lang, settings.getPrefixKey());
         sender.sendMessage(prefix + message);
@@ -107,10 +197,15 @@ public class MessageServiceImpl implements MessageService {
 
     @Override
     public void sendRaw(@NotNull CommandSender sender, @NotNull String message) {
-        String prefix = settings.getPrefixKey() == null
-            ? ""
-            : lookupOrEmpty(resolveLanguage(sender), settings.getPrefixKey());
-        sender.sendMessage(prefix + message);
+        String lang = resolveLanguage(sender);
+        if (ADVENTURE_AVAILABLE && AdventureSupport.supportsSendComponent(sender)) {
+            String prefixRaw = settings.getPrefixKey() == null ? null : lookupRaw(lang, settings.getPrefixKey());
+            if (AdventureSupport.sendPrefixed(sender, prefixRaw, message)) {
+                return;
+            }
+        }
+        String prefix = settings.getPrefixKey() == null ? "" : lookupOrEmpty(lang, settings.getPrefixKey());
+        sender.sendMessage(prefix + colorize(message));
     }
 
     @Override
@@ -144,10 +239,6 @@ public class MessageServiceImpl implements MessageService {
        └─────────────────────────────────────────────────────────────────┘
      */
 
-    /**
-     * 加载一个语言：用户文件缺失时从 jar 默认生成；
-     * jar 默认中存在而用户文件缺失的键自动补齐。
-     */
     private void loadLanguage(@NotNull String code) {
         if (userConfigs.containsKey(code)) {
             return;
@@ -156,11 +247,9 @@ public class MessageServiceImpl implements MessageService {
         File directory = languageDirectory();
         File file = new File(directory, fileName);
 
-        // jar 内默认文件（作为补键与回退来源）
         FileConfiguration defaultConfig = loadJarDefault(fileName);
         defaultConfigs.put(code, defaultConfig);
 
-        // 用户文件不存在时从 jar 默认生成
         if (!file.exists()) {
             try (InputStream resource = openJarDefault(fileName)) {
                 if (resource == null) {
@@ -174,12 +263,11 @@ public class MessageServiceImpl implements MessageService {
             }
         }
 
-        // 用户文件 + 缺失键合并
         FileConfiguration userConfig = YamlConfiguration.loadConfiguration(file);
         boolean needsSave = false;
         for (String key : defaultConfig.getKeys(true)) {
             if (defaultConfig.isConfigurationSection(key)) {
-                continue; // 中间节点由子键自然创建
+                continue;
             }
             if (!userConfig.contains(key)) {
                 userConfig.set(key, defaultConfig.get(key));
@@ -198,10 +286,6 @@ public class MessageServiceImpl implements MessageService {
         userConfigs.put(code, userConfig);
     }
 
-    /**
-     * 用户语言文件目录：null/空串 → 数据文件夹根目录（旧版行为）；
-     * 绝对路径 → 原样使用；其余按相对插件数据文件夹解析（默认 {@code lang}）。
-     */
     @NotNull
     private File languageDirectory() {
         String folder = settings.getLanguageFolder();
@@ -212,10 +296,6 @@ public class MessageServiceImpl implements MessageService {
         return dir.isAbsolute() ? dir : new File(plugin.getDataFolder(), folder);
     }
 
-    /**
-     * 读取 jar 内默认文件：优先镜像语言目录（相对时），未命中回退到资源根目录。
-     * 两处都不存在返回空配置（该语言无 jar 默认，仅由用户文件提供）。
-     */
     @NotNull
     private FileConfiguration loadJarDefault(@NotNull String fileName) {
         try (InputStream resource = openJarDefault(fileName)) {
@@ -229,10 +309,6 @@ public class MessageServiceImpl implements MessageService {
         }
     }
 
-    /**
-     * 打开 jar 内默认语言文件：语言目录为相对路径时先尝试 {@code <folder>/<fileName>}，
-     * 未命中再尝试资源根目录的 {@code <fileName>}（兼容旧版打包）；绝对目录只查根目录。
-     */
     @Nullable
     private InputStream openJarDefault(@NotNull String fileName) {
         String folder = settings.getLanguageFolder();
@@ -249,9 +325,6 @@ public class MessageServiceImpl implements MessageService {
         return plugin.getResource(fileName);
     }
 
-    /**
-     * 将 jar 资源内容写入目标文件（自动创建父目录）。
-     */
     private void writeTo(@NotNull InputStream in, @NotNull File target) throws IOException {
         File parent = target.getParentFile();
         if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
@@ -266,9 +339,6 @@ public class MessageServiceImpl implements MessageService {
         }
     }
 
-    /**
-     * 语言代码规范化：在可用语言中忽略大小写精确匹配，未命中返回 null。
-     */
     @Nullable
     private String canonicalize(@NotNull String languageCode) {
         for (String code : settings.getAvailableLanguages()) {
@@ -279,10 +349,6 @@ public class MessageServiceImpl implements MessageService {
         return null;
     }
 
-    /**
-     * 解析 sender 应使用的语言：开启 useClientLocale 且为玩家时按客户端语言匹配
-     * （精确匹配 → 语言段匹配，en_us → en），否则回退全局语言。
-     */
     @NotNull
     private String resolveLanguage(@NotNull CommandSender sender) {
         if (!settings.isUseClientLocale() || !(sender instanceof Player)) {
@@ -308,9 +374,6 @@ public class MessageServiceImpl implements MessageService {
         return currentLanguage;
     }
 
-    /**
-     * 键查找链：当前语言用户文件 → 当前语言 jar 默认 → null。
-     */
     @Nullable
     private String lookup(@NotNull String lang, @NotNull String key) {
         FileConfiguration user = userConfigs.get(lang);
@@ -324,36 +387,53 @@ public class MessageServiceImpl implements MessageService {
         return null;
     }
 
-    @NotNull
-    private String resolveMessage(@NotNull String lang, @NotNull String key, @NotNull Object... args) {
+    @Nullable
+    private String lookupRaw(@NotNull String lang, @NotNull String key) {
         String message = lookup(lang, key);
         if (message == null && !lang.equals(settings.getDefaultLanguage())) {
             message = lookup(settings.getDefaultLanguage(), key);
         }
+        return message;
+    }
+
+    @NotNull
+    private String resolveMessage(@NotNull String lang, @NotNull String key, @NotNull Object... args) {
+        String message = lookupRaw(lang, key);
         if (message == null) {
             logger.warn("缺少语言键: {}", key);
             return "Missing message: " + key;
         }
-        // 先渲染模板、再插入参数：参数按字面插入（MessageService 的契约），
-        // 顺序反了的话，参数里的 <red> 这类标签会被 MiniMessage 当成标签解析掉
         return MessageFormatter.format(colorize(message), args);
     }
 
-    /**
-     * 宽松查找：缺失返回空串（前缀等非正文场景使用，不告警）。
-     */
+    @NotNull
+    private String resolveRawOrMissing(@NotNull String lang, @NotNull String key) {
+        String message = lookupRaw(lang, key);
+        if (message == null) {
+            logger.warn("缺少语言键: {}", key);
+            return "Missing message: " + key;
+        }
+        return message;
+    }
+
+    @NotNull
+    private Component resolveComponent(@NotNull String lang, @NotNull String key, @NotNull Object... args) {
+        String message = lookupRaw(lang, key);
+        if (message == null) {
+            logger.warn("缺少语言键: {}", key);
+            return AdventureSupport.plain("Missing message: " + key);
+        }
+        return AdventureSupport.parseTemplate(message, args);
+    }
+
     @NotNull
     private String lookupOrEmpty(@NotNull String lang, @NotNull String key) {
-        String message = lookup(lang, key);
-        if (message == null && !lang.equals(settings.getDefaultLanguage())) {
-            message = lookup(settings.getDefaultLanguage(), key);
-        }
+        String message = lookupRaw(lang, key);
         return message != null ? colorize(message) : "";
     }
 
     @NotNull
     private String colorize(@NotNull String message) {
-        // 优先走 TextRenderer（Paper / Folia / Canvas）；纯 Bukkit / Spigot 无 Adventure 时自动回退到 LegacyCodes
         try {
             return TextRenderer.render(message);
         } catch (NoClassDefFoundError noAdventure) {
@@ -362,9 +442,21 @@ public class MessageServiceImpl implements MessageService {
         }
     }
 
-    /**
-     * 复制默认文件中某键的注释到用户文件（1.18.1+ 生效，旧版本静默降级）。
-     */
+    private static void sendLegacyActionBar(@NotNull Player player, @NotNull String legacy) {
+        try {
+            Player.Spigot spigot = player.spigot();
+            if (spigot != null) {
+                spigot.sendMessage(
+                        net.md_5.bungee.api.ChatMessageType.ACTION_BAR,
+                        net.md_5.bungee.api.chat.TextComponent.fromLegacyText(legacy)
+                );
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        player.sendMessage(legacy);
+    }
+
     private void copyComment(@NotNull FileConfiguration from, @NotNull FileConfiguration to, @NotNull String key) {
         try {
             Object comments = from.getClass().getMethod("getComments", String.class).invoke(from, key);
@@ -372,7 +464,286 @@ public class MessageServiceImpl implements MessageService {
                 to.getClass().getMethod("setComments", String.class, List.class).invoke(to, key, comments);
             }
         } catch (Exception ignored) {
-            // 注释 API 不可用时静默降级
+        }
+    }
+
+    private static boolean detectAdventure() {
+        try {
+            Class.forName("net.kyori.adventure.text.Component");
+            Class.forName("net.kyori.adventure.text.minimessage.MiniMessage");
+            return true;
+        } catch (Throwable missing) {
+            return false;
+        }
+    }
+
+    /**
+     * 懒加载的 Adventure 富文本与 Paper Audience 反射桥接（纯 Spigot 无 Adventure 时永不加载）。
+     */
+    static final class AdventureSupport {
+
+        private static final net.kyori.adventure.text.minimessage.MiniMessage MINI =
+                net.kyori.adventure.text.minimessage.MiniMessage.miniMessage();
+        private static final net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer LEGACY =
+                net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.builder()
+                        .character(net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.SECTION_CHAR)
+                        .hexColors()
+                        .useUnusualXRepeatedCharacterHexFormat()
+                        .build();
+        private static final net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer PLAIN =
+                net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText();
+
+        private static final Map<Class<?>, Object> SEND_COMPONENT_CACHE = new ConcurrentHashMap<Class<?>, Object>();
+        private static final Map<Class<?>, Object> ACTION_BAR_CACHE = new ConcurrentHashMap<Class<?>, Object>();
+        private static final Map<Class<?>, Object> SHOW_TITLE_CACHE = new ConcurrentHashMap<Class<?>, Object>();
+        private static final Object MISSING_METHOD = new Object();
+
+        private AdventureSupport() {
+        }
+
+        @NotNull
+        static Component plain(@NotNull String text) {
+            return Component.text(text).decoration(net.kyori.adventure.text.format.TextDecoration.ITALIC, false);
+        }
+
+        @NotNull
+        static String renderTemplateLegacy(@NotNull String rawTemplate, @NotNull Object... args) {
+            return serializeLegacy(parseTemplate(rawTemplate, args));
+        }
+
+        static boolean sendPrefixed(
+                @NotNull CommandSender sender,
+                @Nullable String prefixRaw,
+                @NotNull String bodyRaw,
+                @NotNull Object... args
+        ) {
+            Component body = parseTemplate(bodyRaw, args);
+            Component full = (prefixRaw == null || prefixRaw.isEmpty())
+                    ? body
+                    : Component.empty().append(parseTemplate(prefixRaw)).append(body);
+            return trySendComponent(sender, full);
+        }
+
+        static boolean sendActionBar(@NotNull Player player, @NotNull String rawTemplate, @NotNull Object... args) {
+            return trySendActionBar(player, parseTemplate(rawTemplate, args));
+        }
+
+        static boolean sendTitle(
+                @NotNull Player player,
+                @Nullable String titleRaw,
+                @Nullable String subtitleRaw,
+                int fadeInTicks,
+                int stayTicks,
+                int fadeOutTicks,
+                @NotNull Object... args
+        ) {
+            Component titleComp = titleRaw == null ? Component.empty() : parseTemplate(titleRaw, args);
+            Component subComp = subtitleRaw == null ? Component.empty() : parseTemplate(subtitleRaw, args);
+            return trySendTitle(player, titleComp, subComp, fadeInTicks, stayTicks, fadeOutTicks);
+        }
+
+        @NotNull
+        static Component parseTemplate(@NotNull String rawTemplate, @NotNull Object... args) {
+            if (rawTemplate.isEmpty()) {
+                return Component.empty();
+            }
+            if (args == null || args.length == 0) {
+                return TextRenderer.parse(rawTemplate);
+            }
+            String normalized = TextRenderer.normalize(rawTemplate);
+            net.kyori.adventure.text.minimessage.tag.resolver.TagResolver.Builder resolverBuilder =
+                    net.kyori.adventure.text.minimessage.tag.resolver.TagResolver.builder();
+            boolean[] bound = new boolean[args.length];
+            StringBuilder processed = new StringBuilder(normalized.length() + 32);
+
+            boolean inTag = false;
+            char quoteChar = 0;
+            int len = normalized.length();
+            int i = 0;
+
+            while (i < len) {
+                char c = normalized.charAt(i);
+                if (inTag && quoteChar != 0 && c == '\\' && i + 1 < len) {
+                    processed.append(c).append(normalized.charAt(i + 1));
+                    i += 2;
+                    continue;
+                }
+                if (c == '{') {
+                    int end = i + 1;
+                    while (end < len && isDigit(normalized.charAt(end))) {
+                        end++;
+                    }
+                    if (end > i + 1 && end < len && normalized.charAt(end) == '}') {
+                        int argIndex = parseIndex(normalized, i + 1, end);
+                        if (argIndex >= 0 && argIndex < args.length) {
+                            Object arg = args[argIndex];
+                            if (inTag) {
+                                String literal = arg instanceof Component
+                                        ? PLAIN.serialize((Component) arg)
+                                        : String.valueOf(arg);
+                                processed.append(escapeTagValue(literal, quoteChar));
+                            } else {
+                                String tagName = "ylib_arg_" + argIndex;
+                                processed.append('<').append(tagName).append('>');
+                                if (!bound[argIndex]) {
+                                    bound[argIndex] = true;
+                                    if (arg instanceof Component) {
+                                        resolverBuilder.resolver(
+                                                net.kyori.adventure.text.minimessage.tag.resolver.Placeholder.component(tagName, (Component) arg));
+                                    } else {
+                                        String text = String.valueOf(arg);
+                                        if (text.indexOf('\u00A7') >= 0) {
+                                            resolverBuilder.resolver(
+                                                    net.kyori.adventure.text.minimessage.tag.resolver.Placeholder.component(tagName, LEGACY.deserialize(text)));
+                                        } else {
+                                            resolverBuilder.resolver(
+                                                    net.kyori.adventure.text.minimessage.tag.resolver.Placeholder.unparsed(tagName, text));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        i = end + 1;
+                        continue;
+                    }
+                }
+                if (inTag) {
+                    if (quoteChar != 0) {
+                        if (c == quoteChar) {
+                            quoteChar = 0;
+                        }
+                    } else if (c == '\'' || c == '"') {
+                        quoteChar = c;
+                    } else if (c == '>') {
+                        inTag = false;
+                    }
+                } else if (c == '<' && i + 1 < len && normalized.charAt(i + 1) != ' ') {
+                    inTag = true;
+                }
+                processed.append(c);
+                i++;
+            }
+
+            try {
+                return MINI.deserialize(processed.toString(), resolverBuilder.build())
+                        .decoration(net.kyori.adventure.text.format.TextDecoration.ITALIC, false);
+            } catch (Exception ignored) {
+                return Component.text(MessageFormatter.format(rawTemplate, args))
+                        .decoration(net.kyori.adventure.text.format.TextDecoration.ITALIC, false);
+            }
+        }
+
+        @NotNull
+        static String serializeLegacy(@NotNull Component component) {
+            return LEGACY.serialize(component);
+        }
+
+        static boolean supportsSendComponent(@NotNull CommandSender sender) {
+            return resolveMethod(SEND_COMPONENT_CACHE, sender.getClass(), "sendMessage", Component.class) != null;
+        }
+
+        static boolean trySendComponent(@NotNull CommandSender sender, @NotNull Component component) {
+            Method method = resolveMethod(SEND_COMPONENT_CACHE, sender.getClass(), "sendMessage", Component.class);
+            if (method == null) {
+                return false;
+            }
+            try {
+                method.invoke(sender, component);
+                return true;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
+        static boolean trySendActionBar(@NotNull Player player, @NotNull Component component) {
+            Method method = resolveMethod(ACTION_BAR_CACHE, player.getClass(), "sendActionBar", Component.class);
+            if (method == null) {
+                return false;
+            }
+            try {
+                method.invoke(player, component);
+                return true;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
+        static boolean trySendTitle(
+                @NotNull Player player,
+                @NotNull Component title,
+                @NotNull Component subtitle,
+                int fadeInTicks,
+                int stayTicks,
+                int fadeOutTicks
+        ) {
+            Method method = resolveMethod(SHOW_TITLE_CACHE, player.getClass(), "showTitle", net.kyori.adventure.title.Title.class);
+            if (method == null) {
+                return false;
+            }
+            try {
+                net.kyori.adventure.title.Title.Times times = net.kyori.adventure.title.Title.Times.times(
+                        Duration.ofMillis(Math.max(0L, fadeInTicks) * 50L),
+                        Duration.ofMillis(Math.max(0L, stayTicks) * 50L),
+                        Duration.ofMillis(Math.max(0L, fadeOutTicks) * 50L)
+                );
+                method.invoke(player, net.kyori.adventure.title.Title.title(title, subtitle, times));
+                return true;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
+        @Nullable
+        private static Method resolveMethod(
+                @NotNull Map<Class<?>, Object> cache,
+                @NotNull Class<?> targetClass,
+                @NotNull String name,
+                @NotNull Class<?> paramType
+        ) {
+            Object cached = cache.get(targetClass);
+            if (cached != null) {
+                return cached == MISSING_METHOD ? null : (Method) cached;
+            }
+            try {
+                Method method = targetClass.getMethod(name, paramType);
+                cache.put(targetClass, method);
+                return method;
+            } catch (NoSuchMethodException ignored) {
+                cache.put(targetClass, MISSING_METHOD);
+                return null;
+            }
+        }
+
+        private static String escapeTagValue(@NotNull String raw, char quoteChar) {
+            StringBuilder out = new StringBuilder(raw.length() + 4);
+            for (int i = 0; i < raw.length(); i++) {
+                char c = raw.charAt(i);
+                if (c == '\\') {
+                    out.append("\\\\");
+                } else if (quoteChar != 0 && c == quoteChar) {
+                    out.append('\\').append(c);
+                } else if (quoteChar == 0 && (c == '>' || c == ':')) {
+                    out.append('\\').append(c);
+                } else {
+                    out.append(c);
+                }
+            }
+            return out.toString();
+        }
+
+        private static int parseIndex(@NotNull String message, int from, int to) {
+            if (to - from > 9) {
+                return -1;
+            }
+            int value = 0;
+            for (int i = from; i < to; i++) {
+                value = value * 10 + (message.charAt(i) - '0');
+            }
+            return value;
+        }
+
+        private static boolean isDigit(char c) {
+            return c >= '0' && c <= '9';
         }
     }
 }

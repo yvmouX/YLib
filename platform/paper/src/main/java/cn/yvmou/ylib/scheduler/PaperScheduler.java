@@ -1,9 +1,11 @@
 package cn.yvmou.ylib.scheduler;
 
-import cn.yvmou.ylib.scheduler.UniversalScheduler;
 import org.bukkit.Location;
 import org.bukkit.entity.Entity;
 import org.bukkit.plugin.Plugin;
+import org.jetbrains.annotations.NotNull;
+
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Paper调度器管理器实现。
@@ -21,7 +23,12 @@ public class PaperScheduler extends SpigotScheduler implements UniversalSchedule
     }
 
     @Override
-    public void teleportAsync(Entity entity, Location location) {
-        entity.teleportAsync(location);
+    @NotNull
+    public CompletableFuture<Boolean> teleportAsync(@NotNull Entity entity, @NotNull Location location) {
+        if (entity == null || location == null) {
+            return CompletableFuture.completedFuture(Boolean.FALSE);
+        }
+        CompletableFuture<Boolean> future = entity.teleportAsync(location);
+        return future != null ? future : CompletableFuture.completedFuture(Boolean.FALSE);
     }
 }

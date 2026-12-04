@@ -39,3 +39,5 @@ tmp/
 /.workbuddy-ai
 /.dsh-gradle
 /core/database/build
+/core/module/build
+/core/messaging/build

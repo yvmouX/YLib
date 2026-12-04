@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -60,9 +61,11 @@ class TestSchedulerTest {
         scheduler.runTask(pluginA, loc, ran::incrementAndGet);
         scheduler.runTask(pluginB, player, ran::incrementAndGet);
         scheduler.runAsync(pluginB, ran::incrementAndGet);
-        scheduler.teleportAsync(player, loc);
+        when(player.teleport(loc)).thenReturn(true);
+        CompletableFuture<Boolean> tpFuture = scheduler.teleportAsync(player, loc);
 
         assertEquals(0, ran.get());
+        assertFalse(tpFuture.isDone());
         assertEquals(5, scheduler.pendingTaskCount());
         assertEquals(1, scheduler.dispatches(TestScheduler.Scope.GLOBAL).size());
         assertEquals(1, scheduler.dispatches(TestScheduler.Scope.LOCATION).size());
@@ -77,7 +80,26 @@ class TestSchedulerTest {
         int executed = scheduler.runPending();
         assertEquals(3, executed);
         assertEquals(2, ran.get());
+        assertTrue(tpFuture.isDone());
+        assertEquals(Boolean.TRUE, tpFuture.join());
         verify(player).teleport(loc);
+    }
+
+    @Test
+    void teleportAsyncReturnsCompletableFutureResultAndHandlesRetiredEntity() {
+        TestScheduler scheduler = TestScheduler.immediate();
+        World world = mock(World.class);
+        Location loc = new Location(world, 0, 64, 0);
+        Player player = mock(Player.class);
+
+        when(player.teleport(loc)).thenReturn(true);
+        assertEquals(Boolean.TRUE, scheduler.teleportAsync(player, loc).join());
+
+        when(player.teleport(loc)).thenReturn(false);
+        assertEquals(Boolean.FALSE, scheduler.teleportAsync(player, loc).join());
+
+        scheduler.retireEntity(player);
+        assertEquals(Boolean.FALSE, scheduler.teleportAsync(player, loc).join());
     }
 
     @Test

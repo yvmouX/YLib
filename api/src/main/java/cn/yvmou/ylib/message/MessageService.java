@@ -1,7 +1,10 @@
 package cn.yvmou.ylib.message;
 
+import net.kyori.adventure.text.Component;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
 
@@ -71,6 +74,54 @@ public interface MessageService {
      * 但 {@link MessageSettings.Builder#useClientLocale(boolean)} 开启时按 sender 的客户端语言解析。
      */
     @NotNull String raw(@NotNull CommandSender sender, @NotNull String key, @NotNull Object... args);
+
+    /**
+     * 解析语言键为 Adventure {@link Component}（不带前缀，保留 MiniMessage 的 {@code <click>}、{@code <hover>}、渐变与十六进制色）。
+     * <p>
+     * 占位符 {@code {0}}、{@code {1}} 按字面安全插入，若参数本身为 {@link Component} 则直接嵌入；
+     * 写在标签属性内（例如 {@code <click:run_command:'/tpaccept {0}'>}）的占位符也会安全替换。
+     * </p>
+     */
+    @NotNull Component component(@NotNull String key, @NotNull Object... args);
+
+    /**
+     * 同 {@link #component(String, Object...)}，开启 {@code useClientLocale} 时按发送者客户端语言解析。
+     */
+    @NotNull Component component(@NotNull CommandSender sender, @NotNull String key, @NotNull Object... args);
+
+    /**
+     * 向发送者发送 Adventure {@link Component}（不自动加前缀）。
+     * <p>
+     * Paper / Folia / Canvas 环境下优先调用原生 Adventure {@code sendMessage(Component)} 保留点击与悬停交互；
+     * 纯 Spigot / 无 Adventure 扩展方法时优雅降级为传统 {@code §} 色码字符串发送。
+     * </p>
+     */
+    void sendComponent(@NotNull CommandSender sender, @NotNull Component component);
+
+    /**
+     * 向玩家发送 ActionBar（按客户端语言解析，保留富文本；无 Adventure 时自动降级为 Spigot ActionBar / legacy 文本）。
+     */
+    void sendActionBar(@NotNull Player player, @NotNull String key, @NotNull Object... args);
+
+    /**
+     * 向玩家发送自定义 ActionBar 文本（支持 MiniMessage / {@code &} / {@code §}，无 Adventure 时优雅降级）。
+     */
+    void sendActionBarRaw(@NotNull Player player, @NotNull String message);
+
+    /**
+     * 向玩家发送 Title 与 Subtitle（时间单位均为 tick）。
+     * <p>
+     * {@code titleKey} 或 {@code subtitleKey} 为 {@code null} 或空串时对应行留空且不输出缺失键警告；
+     * Paper / Folia / Canvas 环境下优先使用 Adventure {@code showTitle}，无 Adventure 时优雅降级为 Bukkit {@code sendTitle}。
+     * </p>
+     */
+    void sendTitle(@NotNull Player player,
+                   @Nullable String titleKey,
+                   @Nullable String subtitleKey,
+                   int fadeInTicks,
+                   int stayTicks,
+                   int fadeOutTicks,
+                   @NotNull Object... args);
 
     /**
      * 向发送者发送带前缀的消息（未配置 prefixKey 时不加前缀）。
