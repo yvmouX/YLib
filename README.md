@@ -1,362 +1,445 @@
 # YLib &nbsp; &nbsp; [![GitHub Release](https://img.shields.io/github/release/yvmouX/YLib.svg?style=flat)]() &nbsp; [![](https://jitpack.io/v/yvmouX/YLib.svg)](https://jitpack.io/#yvmouX/YLib)
 
-This is a lib for my minecraft plugins to simplifies development and provides Folia/Canvas support implementations
+面向 Minecraft 插件开发的轻量跨平台基础库：**一套代码同时运行于 Canvas / Folia / Paper / Spigot（支持 MC 1.16–26.x）**，内置统一区域调度器与测试调度器、注解/树命令系统、注解配置与版本迁移、多语言与原生 Adventure 富文本消息、SQLite/MySQL 数据库与双引擎迁移、轻量模块容器、跨服消息总线与代理桥、声明式箱子菜单及聊天栏输入。
 
 ## Description
 
-**Java Version**: 8+ (Folia/Paper/Canvas 专用模块为 17+)
+**Current Version**: `1.0.0-beta10`
 
-**Supported**:
+**Java Version**: 8+（`api` 与 `core` 为 Java 8；`platform:folia` / `paper` / `canvas` 为 Java 17+）
 
-- Canvas (Paper fork, Folia-compatible)
+**Supported Platforms**（探测顺序由具体到通用）：
+
+- Canvas（Paper fork，区域多线程兼容 Folia）
 - Folia
-- Paper
+- Paper（兼容 1.16–1.18 与 1.19+ / 26.x 现代配置类）
 - Spigot
+
+---
 
 ## YLib as a dependency
 
-This method includes YLib inside your plugin jar.
+将 YLib 通过 Shadow / Shade 打包进你的插件 jar，并重定位到你自己的包下。
 
-### Gradle
+### Gradle Kotlin DSL（`build.gradle.kts`，推荐）
+<details open>
+  <summary>[Click to show]</summary>
+
+```kotlin
+plugins {
+    java
+    id("com.gradleup.shadow") version "9.3.0"
+}
+
+repositories {
+    mavenCentral()
+    maven("https://jitpack.io")
+}
+
+dependencies {
+    implementation("com.github.yvmouX:YLib:1.0.0-beta10")
+}
+
+tasks.shadowJar {
+    archiveClassifier.set("")
+    // 必须保留：合并各子模块的 META-INF/services 并在 relocate 时一并重写类名
+    mergeServiceFiles()
+    // 必须重定位：避免与同服其他使用 YLib 的插件产生单例冲突
+    relocate("cn.yvmou.ylib", "YOUR_PACKAGE.lib.ylib")
+    // 必须排除：Paper / Folia / Canvas 服务端自带 Adventure，再 shade 会导致 Component ClassCastException
+    exclude("net/kyori/**")
+}
+```
+</details>
+
+### Gradle Groovy DSL（`build.gradle`）
 <details>
   <summary>[Click to show]</summary>
 
 ```groovy
 plugins {
-    id("com.gradleup.shadow") version "9.3.0"
+    id 'java'
+    id 'com.gradleup.shadow' version '9.3.0'
 }
 
 repositories {
+    mavenCentral()
     maven { url 'https://jitpack.io' }
 }
 
 dependencies {
-    implementation("com.github.yvmouX:YLib:VERSION")
+    implementation 'com.github.yvmouX:YLib:1.0.0-beta10'
 }
 
 shadowJar {
-    // 建议保留：YLib 优先用 ServiceLoader 找平台实现，这一步顺带把 META-INF/services 里的类名一起重定位
+    archiveClassifier.set('')
     mergeServiceFiles()
-    relocate("cn.yvmou.ylib", "YOUR_PACKAGE.lib.ylib")
+    relocate 'cn.yvmou.ylib', 'YOUR_PACKAGE.lib.ylib'
+    exclude 'net/kyori/**'
 }
 ```
 </details>
 
-### Maven
+### Maven（`pom.xml`）
 <details>
   <summary>[Click to show]</summary>
 
 ```xml
-
 <repository>
     <id>jitpack.io</id>
     <url>https://jitpack.io</url>
 </repository>
 
 <dependencies>
-<dependency>
-    <groupId>com.github.yvmouX</groupId>
-    <artifactId>YLib</artifactId>
-    <version>VERSION</version>
-    <scope>compile</scope>
-</dependency>
+    <dependency>
+        <groupId>com.github.yvmouX</groupId>
+        <artifactId>YLib</artifactId>
+        <version>1.0.0-beta10</version>
+        <scope>compile</scope>
+    </dependency>
 </dependencies>
 
 <build>
-<plugins>
-    <plugin>
-        <groupId>org.apache.maven.plugins</groupId>
-        <artifactId>maven-shade-plugin</artifactId>
-        <version>3.6.0</version>
-        <executions>
-            <execution>
-                <phase>package</phase>
-                <goals>
-                    <goal>shade</goal>
-                </goals>
-            </execution>
-        </executions>
-        <configuration>
-            <relocations>
-                <relocation>
-                    <pattern>cn.yvmou.ylib</pattern>
-                    <!-- !! Don't forget to replace -->
-                    <shadedPattern>YOUR_PACKAGE.lib.ylib</shadedPattern>
-                </relocation>
-            </relocations>
-            <transformers>
-                <!-- 建议保留：YLib 优先用 ServiceLoader 找平台实现，这一步顺带把 META-INF/services 里的类名一起重定位 -->
-                <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
-            </transformers>
-        </configuration>
-    </plugin>
-</plugins>
+    <plugins>
+        <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-shade-plugin</artifactId>
+            <version>3.6.0</version>
+            <executions>
+                <execution>
+                    <phase>package</phase>
+                    <goals>
+                        <goal>shade</goal>
+                    </goals>
+                </execution>
+            </executions>
+            <configuration>
+                <relocations>
+                    <relocation>
+                        <pattern>cn.yvmou.ylib</pattern>
+                        <!-- !! 替换为你的插件包名 -->
+                        <shadedPattern>YOUR_PACKAGE.lib.ylib</shadedPattern>
+                    </relocation>
+                </relocations>
+                <filters>
+                    <filter>
+                        <artifact>*:*</artifact>
+                        <excludes>
+                            <exclude>net/kyori/**</exclude>
+                        </excludes>
+                    </filter>
+                </filters>
+                <transformers>
+                    <!-- 必须保留：合并并重定位 META-INF/services -->
+                    <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+                </transformers>
+            </configuration>
+        </plugin>
+    </plugins>
 </build>
 ```
 </details>
 
-> **`relocate` 不要省。** YLib 是进程级单例，服务、命令、配置、任务全都绑定在**第一个**初始化它的插件上。
-> 两个插件各打包一份没重定位的 YLib，第二个插件调 `YLib.init(this)` 时会直接抛
-> `YLibException: YLib has already been initialized by another plugin: ...`。
-> 重定位之后每个插件各有一份互不干扰的副本。
+### 打包与部署三条铁律
 
-> **Adventure 不在 YLib 的 jar 里。** 文本能力（MiniMessage / `Component`）用 `api` 依赖声明，
-> 但打包时排除了 `net/kyori/**`：Paper 服务端自带 Adventure，再 shade 一份会让 `Component`
-> 出现两个类身份，发消息 / 广播直接 `ClassCastException`。**Spigot 端由使用方提供**——
-> 正常情况下它作为 `implementation` 的传递依赖就在 `runtimeClasspath` 上，shadow 会一并打进去；
-> 用了 `compileOnly` 或最小化（minimize）的话，记得自己声明 `net.kyori:adventure-*`。
+> 1. **`relocate("cn.yvmou.ylib", ...)` 与 `mergeServiceFiles()` 不要省。**
+>    YLib 是进程级单例，服务、命令、配置、任务都绑定在**第一个**初始化它的插件上。两个插件各打包一份未重定位的 YLib，第二个插件调用 `YLib.init(this)` 时会直接抛 `YLibException: YLib has already been initialized by another plugin: ...`。
+> 2. **在 Paper / Folia / Canvas 上必须 `exclude("net/kyori/**")`。**
+>    文本能力依赖服务端提供的 Adventure；将 Adventure 再次 shade 进插件会让 `Component` 产生两个不同的类身份，发消息时直接 `ClassCastException`。纯 Spigot 端若需要 Adventure，请在 `plugin.yml` `libraries:` 或自行管理中提供，未提供时 `MessageService` 也会自动降级为传统 `§` 色码。
+> 3. **使用 `Database` 模块时，JDBC 驱动走 `plugin.yml` 的 `libraries:`。**
+>    YLib 不内置数据库驱动以保持轻量，在 `plugin.yml` 中声明即可由服务端自动拉取：
+>    ```yaml
+>    libraries:
+>      - org.xerial:sqlite-jdbc:3.49.1.0
+>      - com.mysql:mysql-connector-j:9.2.0
+>    ```
+
+---
 
 ### 公共 API 与内部实现
 
-YLib 的源码分成两层，**这是有意的边界，不是目录洁癖**：
+YLib 的源码分成两层，**这是构建系统强制的边界**：
 
 | 模块 | 内容 | 你能依赖吗 |
 | --- | --- | --- |
-| `api` | 你 import 的一切：`YLib`、`CommandManager`、`MenuTemplate`/`MenuBuilder`/`Items`/`Menus`、`TextRenderer`、`Argument`/`CommandNode`、`ConfigurationManager`、`Logger`/`Notices`、`MessageService`、`LegacyCodes`… | **能** —— 这些在语义化版本承诺范围内 |
-| `core` | `*Impl`、`CommandDispatcher`、`ConfigurationLoader`、`LoggerUtil`… | **不能** —— 内部实现，随时会变 |
+| `api` | 你 import 的一切：`YLib`、`ServerType`、`ServiceLocator`、`PluginInfo`、`UniversalScheduler` / `TestScheduler`、`CommandManager` / `CommandNode` / `Argument` / `CommandHelp`、`ConfigurationManager`、`MessageService` / `TextRenderer` / `Placeholders`、`Database` / `SchemaMigration`、`ModuleManager` / `PluginModule` / `ModuleContext`、`CrossServerBus` / `ProxyBridge`、`MenuTemplate` / `Menus` / `Items`、`ChatInput`、`Money`、`VersionUtils`、`Logger` / `Notices`、`LegacyCodes`… | **能** —— 这些在公开 API 承诺范围内 |
+| `core` | `*Impl`、`CommandDispatcher`、`ConfigurationLoader`、`RedisCrossServerBus`、`ModuleContextImpl`… | **不能** —— 内部实现，随时会变 |
 
-这不是口头约定：**`core` 根本不在你的编译类路径上**（根项目的 `core` 是 `implementation`
-依赖）。你在 IDE 里补全不到它，误 import 会直接编译失败，而不是等到运行时才炸。
+**`core` 不在你的编译类路径上**（根项目对 `core:bootstrap` 使用 `implementation` 依赖）。IDE 不会把 `*Impl` 混入补全列表，误 import 会直接编译失败，运行时则完整打入聚合 jar。
 
-> 需要什么就去 `api` 里找；找不到说明那是内部件，不该用。
-> 想加功能时也请加在 `api` 模块——`api` 编译时看不见 `core`，这个约束由构建系统强制。
+---
 
 ## How to use
 
-Initialize YLib in your plugin's `onEnable`:
+### 1. 完整生命周期（`YLib.init` / `YLib.shutdown`）
 
 ```java
 import cn.yvmou.ylib.YLib;
 import cn.yvmou.ylib.YLibException;
+import cn.yvmou.ylib.database.Database;
+import cn.yvmou.ylib.input.ChatInput;
+import cn.yvmou.ylib.menu.Menus;
+import cn.yvmou.ylib.messaging.CrossServerBus;
+import cn.yvmou.ylib.module.ModuleManager;
+import org.bukkit.event.HandlerList;
+import org.bukkit.plugin.java.JavaPlugin;
 
-private YLib ylib;
+public class MyPlugin extends JavaPlugin {
 
-@Override
-public void onEnable() {
-    try {
-        ylib = YLib.init(this);
-    } catch (YLibException e) {
-        getLogger().severe("Failed to initialize YLib: " + e.getMessage());
-        getServer().getPluginManager().disablePlugin(this);
-        return;
+    private YLib ylib;
+    private Database database;
+    private CrossServerBus bus;
+    private ModuleManager modules;
+
+    @Override
+    public void onEnable() {
+        try {
+            ylib = YLib.init(this);
+        } catch (YLibException e) {
+            getLogger().severe("Failed to initialize YLib: " + e.getMessage());
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
+        // 初始化配置、消息、数据库、跨服总线、菜单与功能模块...
+    }
+
+    @Override
+    public void onDisable() {
+        if (modules != null) modules.disableAll();
+        if (bus != null) bus.close();
+        ChatInput.shutdown();
+        Menus.shutdown();
+        if (ylib != null) {
+            ylib.getCommandManager().unregisterAll();
+            ylib.getScheduler().cancelAllTasks(this);
+        }
+        HandlerList.unregisterAll(this);
+        if (database != null) database.close();
+        YLib.shutdown();
     }
 }
 ```
 
-### Scheduler
+### 2. Scheduler（统一调度器与单测支持）
 
-Platform-agnostic scheduler, behaves the same on Canvas / Folia / Paper / Spigot:
+一套 API 同时适配 Canvas / Folia / Paper / Spigot，内置全平台退役实体保护与异步传送 `CompletableFuture<Boolean>`：
 
 ```java
-// 20 ticks later
-YLib.getYLib().getScheduler().runLater(() -> {
-    getLogger().info("Hello!");
-}, 20L);
+UniversalScheduler scheduler = ylib.getScheduler();
 
-// Entity-scoped repeating task
-YLib.getYLib().getScheduler().runTimer(entity, () -> {
-    /* Code */
-}, 0L, null, 20L);
+// 20 ticks 后在全局/主线程执行
+scheduler.runLater(() -> getLogger().info("Hello!"), 20L);
+
+// 实体作用域周期任务（全平台在实体死亡/下线时自动取消并回调 retired）
+scheduler.runTimer(player, () -> { /* ... */ }, 0L, () -> getLogger().info("Player left"), 20L);
+
+// 异步传送并处理结果
+scheduler.teleportAsync(player, targetLoc).thenAccept(ok -> {
+    if (ok) {
+        scheduler.runTask(player, () -> player.sendMessage("传送完成！"));
+    }
+});
 ```
 
-### Commands
+单测可直接通过 `YLib.init(mockPlugin, TestScheduler.immediate())` 注入零依赖虚拟时钟调度器，详见 [文档/调度器.md](文档/调度器.md)。
+
+### 3. Commands（注解与命令树、贪婪参数与动态注销）
 
 ```java
+import cn.yvmou.ylib.command.annotation.Arg;
 import cn.yvmou.ylib.command.annotation.Command;
 import cn.yvmou.ylib.command.annotation.SubCommand;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
 
-@Command(name = "mycmd", description = "Example command")
+@Command(name = "mycmd", aliases = {"mc"}, description = "Example command")
 public class MyCommand {
 
     @SubCommand("test")
     public void test(CommandSender sender) {
         sender.sendMessage("Hello!");
     }
+
+    // 贪婪字符串参数：捕获末尾全部词并以空格拼接
+    @SubCommand("say")
+    public void say(CommandSender sender,
+                    @Arg("target") Player target,
+                    @Arg(value = "message", greedy = true) String message) {
+        target.sendMessage(sender.getName() + ": " + message);
+    }
 }
 
-// 注册（插件 onEnable 中）
+// 注册与动态注销
 ylib.getCommandManager().register(new MyCommand());
+ylib.getCommandManager().unregisterCommand("mycmd");
 ```
 
-### Configuration
+Builder 模式同样支持 `Argument.greedyString(...)`、子命令字面量 `.aliases(...)` 与自定义验证，详见 [文档/命令系统.md](文档/命令系统.md)。
+
+### 4. Configuration（注解配置与自动迁移）
 
 ```java
 import cn.yvmou.ylib.config.AutoConfiguration;
 import cn.yvmou.ylib.config.ConfigValue;
 
-@AutoConfiguration(value = "database", configFile = "database.yml")
-public class DatabaseConfig {
+@AutoConfiguration(value = "settings", configFile = "settings.yml", version = "1.0.0")
+public class SettingsConfig {
 
-    @ConfigValue("host")
+    @ConfigValue(value = "server.host", description = "主机地址")
     private String host = "localhost";
 
-    @ConfigValue("port")
+    @ConfigValue(value = "server.port", validation = "range:1-65535")
     private int port = 3306;
 }
 
-// 注册（插件 onEnable 中）
-ylib.getConfigurationManager().registerConfiguration(DatabaseConfig.class);
+SettingsConfig cfg = ylib.getConfigurationManager().registerConfiguration(SettingsConfig.class);
 ```
 
-### Messages (i18n)
+详见 [文档/配置.md](文档/配置.md)。
+
+### 5. Messages & Rich Text（多语言 + 原生 Adventure 富文本）
 
 ```java
 import cn.yvmou.ylib.message.MessageService;
 import cn.yvmou.ylib.message.MessageSettings;
+import cn.yvmou.ylib.text.TextRenderer;
 
 MessageService messages = ylib.createMessageService(MessageSettings.builder()
         .defaultLanguage("en")
         .availableLanguages("en", "zh_CN")
-        .filePattern("lang_%s.yml")      // 语言文件名模式
-        .languageFolder("lang")          // 语言文件目录，默认 lang/（可用 languageFolder("") 回到插件根目录）
+        .filePattern("lang_%s.yml")
+        .languageFolder("lang")
         .prefixKey("prefix")
-        .useClientLocale(false)
+        .useClientLocale(true)
         .build());
 
+// Paper / Folia / Canvas 自动原生发送 Component（完整保留 <click>/<hover>/渐变）；Spigot 自动降级
 messages.send(sender, "greeting", player.getName());
-```
+messages.sendActionBar(player, "actionbar-tip", 3);
+messages.sendTitle(player, "title-main", "title-sub", 10, 40, 10, player.getName());
 
-Text is rendered by MiniMessage with legacy color codes still supported, so `<green>`,
-`&a` and `§a` all work (and may be mixed) in language files and code. The message service
-returns already-rendered `§` strings; render arbitrary text with `TextRenderer`:
-
-```java
-import cn.yvmou.ylib.text.TextRenderer;
-
-String line = TextRenderer.render("<yellow>Mining</yellow> &8| &f50%");
+// 独立渲染任意 MiniMessage + &/§ + Hex 混排文本
+String line = TextRenderer.render("<yellow>Mining</yellow> &8| &#ff880050%");
 String plain = TextRenderer.strip("<yellow>Mining</yellow>");
 ```
 
-### Menus (chest GUI)
+详见 [文档/多语言.md](文档/多语言.md)。
 
-**布局即 ASCII 图，行为即声明。** 一个菜单类实现 `MenuTemplate`，只有两件事要写：`layout()` 给一张图，
-`declare(b)` 说清每个符号是什么、点了做什么。宿主启用时调一次 `Menus.init(plugin)`（不调则界面能开、点了没反应），
-注册期就把布局、符号、分页容量、材质名、yml 版本全部校验完——**菜单写错在启动期炸，不是玩家点开时炸**。
+### 6. Database & `SchemaMigration`（SQLite WAL / MySQL 连接池 + 双引擎迁移）
 
 ```java
-@MenuConfig(path = "gui/adminmenu.yml", version = 1, sessionTtl = 1800)
-public final class AdminMenu implements MenuTemplate {
+DatabaseConfig dbCfg = DatabaseConfig.fromSection(
+        getConfig().getConfigurationSection("storage"), getDataFolder(), "data.db", "my_");
+Database db = ylib.createDatabase(dbCfg);
+db.open();
 
-    private final QuestService questService;
+SchemaMigration.create("core")
+        .step(1, "Create players table",
+                "CREATE TABLE IF NOT EXISTS {prefix}players (uuid TEXT PRIMARY KEY, coins INTEGER NOT NULL DEFAULT 0)",
+                "CREATE TABLE IF NOT EXISTS {prefix}players (uuid VARCHAR(36) PRIMARY KEY, coins BIGINT NOT NULL DEFAULT 0) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
+        .migrate(db);
 
-    public AdminMenu(QuestService questService) {
-        this.questService = questService;
-    }
-
-    @Override
-    public String[] layout() {                       // 每行 9 个符号，正好 9 格
-        return new String[]{
-            "#########",
-            "##`quests`#c#`create`##",
-            "#########"
-        };
-    }
-
-    @Override
-    public void declare(MenuBuilder b) {
-        b.symbol('#', "border").of(Items.of(Material.GRAY_STAINED_GLASS_PANE).name(" "));
-        // ↑ 8 个槽位共用一份物品定义；第二个参数是 yml 里的配置键
-
-        b.symbol('c', "create_btn")
-            .of(Items.of(Material.WRITABLE_BOOK).name("&f创建任务").lore("&7点击创建"))
-            .onClick((slot, ctx) -> new CreateQuestMenu(questService).open(ctx.viewer()));
-
-        b.symbol("quests", "quests_btn")             // 多字符符号（布局里用反引号）
-            .of(Items.of(Material.WRITABLE_BOOK)
-                     .name("&f任务列表")
-                     .lore("&7当前共 &e{count} &7个"))
-            .ph("count", ctx -> String.valueOf(questService.count(ctx.viewer())))   // 打开时求值
-            .onClick((slot, ctx) -> new QuestListMenu(questService).open(ctx.viewer()));
-
-        b.fillEmpty(Items.filler());                 // 没被符号占用的格子
-        b.interaction(Interaction.READ_ONLY);        // 默认即此：玩家动不了菜单里的任何物品
-    }
-}
+// 异步查库 + 回到玩家线程
+db.supplyAsync(ylib.getScheduler(), conn -> queryCoins(conn, player.getUniqueId()))
+        .thenAccept(coins -> ylib.getScheduler().runTask(player, () -> player.sendMessage("Coins: " + coins)));
 ```
 
-| 要点 | 说明 |
-|---|---|
-| 布局与格数 | **一行的格数 = 它的符号数**（默认 9）。`#` 是 1 格，`` `quests` `` 也是 1 格；**空白算 0 格**，只用于对齐 |
-| 符号 → 槽位 | 一个符号可以占多格（边框的标准用法），回调里用 `slot.row()` / `slot.col()` 区分 |
-| 占位符 | `ph(名字, ctx -> 值)`，**每次打开 / 刷新求值**，绝不在构建期冻结 |
-| 点击 | `onLeftClick` / `onRightClick` / `onShiftLeftClick` / `onClick(ClickKind, …)` / 按槽位号 / 全量兜底，优先级从精确到宽泛 |
-| 事件策略 | `READ_ONLY`（默认）/ `ALLOW_MOVE` / `ALLOW_TAKE`；拦点击、拖拽、漏斗抽取、丢入四种路径 |
-| 配置文件 | `@MenuConfig` 一键生成 / 读取：缺文件生成、已存在不覆盖、写了的以文件为准、缺的回落代码默认值、坏项只回退那一项。**`layout` 也是可配的键**（写坏整份回退代码布局） |
-| 分页 | `pageItems(source)`——**每页条数 = 该符号在布局里的格数**，由框架作为 `perPage` 参数交给数据源，代码里没有第二个数 |
-| Session | 由「玩家 × 菜单」决定，**`close()` 不销毁**，因此「看完详情返回列表还在第 3 页」天然成立 |
+详见 [文档/数据库.md](文档/数据库.md)。
+
+### 7. Module Container（轻量模块容器，默认全关闭 + 零泄漏回收）
 
 ```java
-// 分页：l 在布局里占几格，perPage 就是几，不用另写常量
-b.symbol('l', "quest_entry")
-    .pageItems((viewer, page, perPage) -> questRows(viewer, page, perPage))   // 返回 List<ItemStack>
-    .onClick((slot, ctx) -> {
-        int global = ctx.page() * ctx.perPage() + ctx.indexInSymbol(slot);
-        Quest q = questService.at(ctx.viewer(), global);
-        if (q != null) {
-            new QuestDetailMenu(questService, q).open(ctx.viewer());
-        }
-    });
-
-b.symbol('p', "prev").of(Items.of(Material.ARROW).name("&f上一页")).previousPage();
-b.symbol('q', "pageinfo").of(Items.of(Material.PAPER).name("&f第 &e{page}/{pages} &7页")).pageIndicator();
-b.symbol('n', "next").of(Items.of(Material.ARROW).name("&f下一页")).nextPage();
+ModuleManager modules = ylib.createModuleManager(false); // 默认全关闭，按配置按需开启
+modules.register(new HomeModule());
+modules.applyConfig(moduleSwitchesFromConfig);           // 自动按开关启停；停用自动回收监听器/命令/任务/Closeable
 ```
 
-> 物品一律由 `Items` 四级阶梯给出：`Items.of(Material)`（模板写死）、`Items.of(String)`（yml 读来的材质名，
-> 启动期解析 + 改名建议）、`Items.of(ItemStack)`（接管成品物品）、`Items.of(ctx -> Material)`（材质随数据变）。
-> 名字与 lore 收 `&` 色码字符串，里面可以写 `{占位符}`；**不带 MiniMessage**——玩家昵称里的 `<` 会被标签解析吃掉。
+详见 [文档/模块容器.md](文档/模块容器.md)。
 
-完整的规则、校验清单与配置格式见 [文档/菜单.md](文档/菜单.md)。
+### 8. Cross-Server Messaging & `ProxyBridge`（四模式跨服总线与代理切服）
 
-更详细的文档见 [文档/](文档/Home.md)：
+```java
+CrossServerConfig busCfg = CrossServerConfig.fromSection(
+        getConfig().getConfigurationSection("cross-server"), "survival-1", "myplugin:");
+CrossServerBus bus = ylib.createCrossServerBus(busCfg);  // 支持 NONE / REDIS / MYSQL_POLL / PLUGIN_MESSAGE
+bus.subscribe("broadcast", msg -> ylib.getScheduler().runTask(() -> Bukkit.broadcastMessage(msg.getPayload())));
+bus.start();
+bus.publish("broadcast", "跨服公告！");
+
+// Velocity / BungeeCord 一行切服
+ProxyBridge.connect(player, "lobby");
+```
+
+详见 [文档/跨服消息.md](文档/跨服消息.md)。
+
+### 9. Menus（声明式箱子 GUI）
+
+**布局即 ASCII 图，行为即声明。** 注册期就把布局、符号、分页容量、材质名、yml 版本全部校验完——**菜单写错在启动期炸，不是玩家点开时炸**。支持 `componentTitle(...)` 原生 Adventure 标题与 `Menus.entityScheduler(...)` 区域安全刷新。
+
+```java
+Menus.init(this);
+Menus.entityScheduler((p, task) -> ylib.getScheduler().runLater(p, task, 1L)); // Folia / Canvas 强推荐
+Menus.register(this, new AdminMenu(questService));
+new AdminMenu(questService).open(player);
+```
+
+完整规则、分页、Session、`@MenuConfig` 与配置格式见 [文档/菜单.md](文档/菜单.md)。
+
+---
+
+## 文档导航
+
+完整中文文档见 [文档/Home.md](文档/Home.md)：
 
 | 文档 | 内容 |
 |---|---|
-| [生命周期](文档/生命周期.md) | 装配顺序、配置的五步加载、热重载与关停 |
-| [命令系统](文档/命令系统.md) | 注解命令、参数类型、权限、`commands.yml`、Builder 模式 |
-| [命令帮助](文档/命令帮助.md) | 统一格式的 help 输出 |
-| [配置](文档/配置.md) | 注解配置、类型映射、注释（`refreshComment` / `@keep`）、验证规则、版本迁移 |
-| [多语言](文档/多语言.md) | 语言文件、占位符、`TextRenderer` |
-| [菜单](文档/菜单.md) | 箱子界面框架（布局即文本图、声明式物品与行为） |
-| [输入](文档/输入.md) | 聊天栏取值（一问一答、取消 / 超时 / 退服） |
-| [调度器](文档/调度器.md) | Spigot / Paper / Folia / Canvas 统一调度器 |
-| [日志](文档/日志.md) | 日志级别、`{}` 占位符、异常、以及给命令发送者的提示（`Notices`） |
+| [生命周期](文档/生命周期.md) | `YLib.init` / `shutdown`、装配顺序、配置五步加载、热重载与逆序关停 |
+| [调度器](文档/调度器.md) | Canvas / Folia / Paper / Spigot 统一调度、退役实体保护、异步传送与 `TestScheduler` |
+| [命令系统](文档/命令系统.md) | 注解与 Builder 命令树、贪婪参数、子命令别名、动态注销、`commands.yml` 热重载 |
+| [命令帮助](文档/命令帮助.md) | 统一格式的 help 自动扫描与分页输出 |
+| [配置](文档/配置.md) | 注解配置、类型矩阵、注释（`refreshComment` / `@keep`）、验证回滚与版本迁移 |
+| [多语言](文档/多语言.md) | 语言文件同步、原生 Adventure `Component` / ActionBar / Title、`TextRenderer` |
+| [数据库](文档/数据库.md) | SQLite WAL / MySQL Semaphore 连接池、异步封装与 `SchemaMigration` 双引擎迁移 |
+| [模块容器](文档/模块容器.md) | `PluginModule`、`ModuleContext` 资源零泄漏自动回收、`ModuleManager` 启停与异常隔离 |
+| [跨服消息](文档/跨服消息.md) | `CrossServerBus`（`NONE` / `REDIS` / `MYSQL_POLL` / `PLUGIN_MESSAGE`）与 `ProxyBridge` |
+| [菜单](文档/菜单.md) | 声明式箱子界面（ASCII 布局、分页、Session、`@MenuConfig`、`componentTitle`） |
+| [输入](文档/输入.md) | 聊天栏取值（一问一答、取消 / 超时 / 退服、自动回落玩家线程） |
+| [日志](文档/日志.md) | `Logger` 日志级别、`{}` 占位符、异常、以及给命令发送者的 `Notices` 提示 |
+| [工具与服务](文档/工具与服务.md) | `ServerType`、`VersionUtils`（1.16–26.x）、`Money`、`Placeholders`、`LegacyCodes`、`ServiceLocator` |
 
-版本变更见 [GitHub Releases](https://github.com/yvmouX/YLib/releases)（由工作流按提交自动生成）。
+版本变更见 [GitHub Releases](https://github.com/yvmouX/YLib/releases)。
+
+---
 
 ## Project structure
 
-```
+```text
 YLib/
-├── api/                  # 对外暴露的一切：契约 + 框架 + 公共工具（Java 8）
-│                         #   scheduler/config/command/logger/message 的接口与注解，
-│                         #   menu 菜单框架（MenuTemplate/Items/Menus）、TextRenderer、
-│                         #   input 聊天输入（ChatInput）、help 帮助渲染（CommandHelp）、
-│                         #   Argument/CommandNode
+├── api/                  # 公开 API 与独立框架（Java 8）
+│                         #   YLib / ServerType / ServiceLocator / PluginInfo / Notices
+│                         #   scheduler (UniversalScheduler / UniversalTask / UniversalRunnable / TestScheduler)
+│                         #   config / command (+ help) / message / text (TextRenderer / Placeholders)
+│                         #   database (Database / DatabaseConfig / SchemaMigration)
+│                         #   module (PluginModule / ModuleContext / ModuleManager / ModuleState)
+│                         #   messaging (CrossServerBus / CrossServerConfig / ProxyBridge)
+│                         #   menu / input (ChatInput) / math (Money) / logger / utils (VersionUtils / LegacyCodes)
 │                         #   注意：本模块编译期看不见 core，边界由构建强制
-├── core/                 # 只放内部实现（Java 8），按特性分模块
+├── core/                 # 内部实现（Java 8，对消费方编译期不可见）
 │   ├── logger/           #   LoggerImpl / LoggerUtil —— core 的地基
 │   ├── config/           #   ConfigurationLoader / ManagerImpl / Metadata / Parser / Validator
-│   ├── command/          #   Dispatcher / ManagerImpl / AnnotationParser / config / wrapped
-│   ├── message/          #   MessageFormatter / MessageServiceImpl
-│   └── bootstrap/        #   CoreServices + META-INF/services（装配入口）
-│                         #   依赖方向：logger ← config ← command，logger ← message，
-│                         #   四者 ← bootstrap。子模块之间不允许成环。
-│                         #   对消费方编译期不可见（根项目里是 implementation 依赖）
-├── platform/             # 平台适配层
-│   ├── canvas/           # Canvas 专用实现 (Java 17, 复用 Folia 调度实现)
-│   ├── folia/            # Folia 专用实现 (Java 17)
-│   ├── paper/            # Paper 专用实现 (Java 17)
-│   └── spigot/           # Spigot 基础实现 (Java 8)
-├── 文档/                 # 中文文档
-└── build.gradle.kts      # 统一管理版本和发布逻辑
+│   ├── command/          #   CommandDispatcher / CommandManagerImpl / AnnotationParser / config / wrapped
+│   ├── message/          #   MessageFormatter / MessageServiceImpl（含原生 Adventure 与降级适配）
+│   ├── database/         #   DatabaseImpl（SQLite WAL + MySQL Semaphore 连接池）
+│   ├── module/           #   ModuleManagerImpl / ModuleContextImpl（资源自动追踪与回收）
+│   ├── messaging/        #   CrossServerBusFactory / Noop / Redis(RESP2) / MysqlPoll / PluginMessage
+│   └── bootstrap/        #   CoreServices + META-INF/services/cn.yvmou.ylib.YLibServices
+├── platform/             # 平台调度适配层
+│   ├── canvas/           #   Canvas 专用实现（Java 17，复用 Folia 区域调度）
+│   ├── folia/            #   Folia 专用实现（Java 17）
+│   ├── paper/            #   Paper 专用实现（Java 17，原生 teleportAsync）
+│   └── spigot/           #   Spigot 基础实现（Java 8，含退役实体保护与 retired 回调）
+├── 文档/                 # 完整中文文档
+└── build.gradle.kts      # 聚合 shadowJar、版本与 Maven 发布逻辑
 ```
 
-`core` 的子模块边界是**构建强制**的，不只是目录约定：想从 logger 实现里 import
-`ConfigurationManagerImpl` 会直接编译失败。`bootstrap` 单独成一个模块，是因为 `CoreServices`
-同时 `new` 出四个子系统，它不属于任何单一特性域。
-
-`core` 与 `api` 停留在 Java 8：文本渲染所用的 Adventure **4.x** 全线是 Java 8 字节码，
-因此不需要为了 MiniMessage 抬升消费方的 Java 门槛（5.x 才需要 Java 21）。
-菜单框架同样只用 1.13 起就存在的方法，因此能在 1.13 ~ 最新版的服务端上跑。
+`core` 的子模块边界由构建系统强制校验，防止跨子系统循环依赖；`api` 与 `core` 保持 Java 8 字节码（Adventure 4.x 同样为 Java 8 字节码），保证对各类 Minecraft 服务端与插件工程的广泛兼容。
