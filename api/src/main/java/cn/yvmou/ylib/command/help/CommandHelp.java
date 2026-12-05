@@ -423,7 +423,7 @@ public final class CommandHelp {
         for (int i = 0; i < entries.size(); i++) {
             Entry entry = entries.get(i);
             if (!entry.isCommand()) {
-                pendingGroup = entry;
+                pendingGroup = (entry.group() == null || entry.group().isEmpty()) ? null : entry;
                 continue;
             }
             String perm = entry.permission();

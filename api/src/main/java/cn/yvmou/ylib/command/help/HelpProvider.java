@@ -91,23 +91,6 @@ public final class HelpProvider {
      * 再处理本类的方法（顺序不稳定，因此排序后输出）。
      */
     private static void collect(Class<?> clazz, String prefix, List<Entry> entries) {
-        for (Class<?> nested : clazz.getDeclaredClasses()) {
-            SubCommand groupAnnotation = nested.getAnnotation(SubCommand.class);
-            if (groupAnnotation == null || groupAnnotation.hidden()) {
-                continue;
-            }
-            List<Entry> nestedEntries = new ArrayList<Entry>();
-            collect(nested, join(prefix, groupAnnotation.value()), nestedEntries);
-            if (nestedEntries.isEmpty()) {
-                continue;
-            }
-            String groupName = groupAnnotation.description().isEmpty()
-                    ? lastSegment(groupAnnotation.value())
-                    : groupAnnotation.description();
-            entries.add(Entry.group(groupName));
-            entries.addAll(nestedEntries);
-        }
-
         List<Entry> commands = new ArrayList<Entry>();
         for (Method method : clazz.getDeclaredMethods()) {
             SubCommand sub = method.getAnnotation(SubCommand.class);
@@ -125,6 +108,23 @@ public final class HelpProvider {
             }
         });
         entries.addAll(commands);
+
+        for (Class<?> nested : clazz.getDeclaredClasses()) {
+            SubCommand groupAnnotation = nested.getAnnotation(SubCommand.class);
+            if (groupAnnotation == null || groupAnnotation.hidden()) {
+                continue;
+            }
+            List<Entry> nestedEntries = new ArrayList<Entry>();
+            collect(nested, join(prefix, groupAnnotation.value()), nestedEntries);
+            if (nestedEntries.isEmpty()) {
+                continue;
+            }
+            String groupName = groupAnnotation.description().isEmpty()
+                    ? lastSegment(groupAnnotation.value())
+                    : groupAnnotation.description();
+            entries.add(Entry.group(groupName));
+            entries.addAll(nestedEntries);
+        }
     }
 
     /**
