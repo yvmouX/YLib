@@ -19,6 +19,17 @@ public interface Database extends AutoCloseable {
         return getType() == DatabaseType.MYSQL;
     }
 
+    default boolean isMariaDb() {
+        return getType() == DatabaseType.MARIADB;
+    }
+
+    /**
+     * 是否使用 MySQL 兼容 SQL 方言（{@link DatabaseType#MYSQL} 与 {@link DatabaseType#MARIADB} 均返回 {@code true}）。
+     */
+    default boolean isMysqlCompatible() {
+        return getType().isMysqlCompatible();
+    }
+
     default boolean isSqlite() {
         return getType() == DatabaseType.SQLITE;
     }

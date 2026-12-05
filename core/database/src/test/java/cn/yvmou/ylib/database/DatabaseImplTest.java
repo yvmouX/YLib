@@ -22,7 +22,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -323,6 +325,158 @@ class DatabaseImplTest {
         assertEquals(0, mysqlMig.migrate(fakeMysql));
         assertTrue(preparedSqls.stream().anyMatch(sql -> sql.startsWith("INSERT IGNORE INTO yess_schema_migrations")),
                 "MySQL migration must use INSERT IGNORE INTO, saw: " + preparedSqls);
+    }
+
+    @Test
+    void mariadbConfigDriverUrlAndSchemaMigrationDialectWork() throws Exception {
+        assertEquals(DatabaseType.MARIADB, DatabaseType.parse("mariadb", DatabaseType.SQLITE));
+        assertEquals(DatabaseType.MARIADB, DatabaseType.parse("MariaDB", DatabaseType.SQLITE));
+        assertTrue(DatabaseType.MARIADB.isMysqlCompatible());
+        assertTrue(DatabaseType.MYSQL.isMysqlCompatible());
+        assertFalse(DatabaseType.SQLITE.isMysqlCompatible());
+
+        DatabaseConfig cfg = DatabaseConfig.mariadb("10.0.0.2", 3307, "quests", "admin", "secret")
+                .poolSize(6)
+                .validationIntervalMs(750L)
+                .tablePrefix("pq_")
+                .build();
+
+        assertEquals(DatabaseType.MARIADB, cfg.getType());
+        assertEquals(750L, cfg.getValidationIntervalMs());
+        assertEquals("org.mariadb.jdbc.Driver", DatabaseImpl.driverClassFor(cfg.getType()));
+        assertTrue(DatabaseImpl.buildJdbcUrl(cfg).startsWith("jdbc:mariadb://10.0.0.2:3307/quests?"));
+
+        DatabaseImpl mariaDb = new DatabaseImpl(cfg, null);
+        assertTrue(mariaDb.isMariaDb());
+        assertFalse(mariaDb.isMysql());
+        assertTrue(mariaDb.isMysqlCompatible());
+        assertEquals("MariaDB 10.0.0.2:3307/quests", mariaDb.describe());
+
+        // YAML section 解析支持 mariadb 节与 validation-interval-ms
+        org.bukkit.configuration.file.YamlConfiguration yaml = new org.bukkit.configuration.file.YamlConfiguration();
+        yaml.set("storage.type", "mariadb");
+        yaml.set("storage.table-prefix", "pq_");
+        yaml.set("storage.mariadb.host", "db.local");
+        yaml.set("storage.mariadb.port", 3308);
+        yaml.set("storage.mariadb.database", "pqdb");
+        yaml.set("storage.mariadb.username", "u");
+        yaml.set("storage.mariadb.password", "p");
+        yaml.set("storage.mariadb.validation-interval-ms", 1200L);
+        DatabaseConfig parsed = DatabaseConfig.fromSection(
+                yaml.getConfigurationSection("storage"), tempDir.toFile(), "fallback.db", "def_");
+        assertEquals(DatabaseType.MARIADB, parsed.getType());
+        assertEquals("db.local", parsed.getHost());
+        assertEquals(3308, parsed.getPort());
+        assertEquals("pqdb", parsed.getDatabase());
+        assertEquals(1200L, parsed.getValidationIntervalMs());
+
+        // SchemaMigration 对 MariaDB 使用 MySQL 兼容方言（INSERT IGNORE）
+        List<String> preparedSqls = new ArrayList<String>();
+        Database fakeMaria = new Database() {
+            @Override public DatabaseType getType() { return DatabaseType.MARIADB; }
+            @Override public String getTablePrefix() { return "pq_"; }
+            @Override public String describe() { return "fake-mariadb"; }
+            @Override public void open() {}
+            @Override public boolean isOpen() { return true; }
+            @Override public void close() {}
+            @Override public <T> T withConnection(SqlFunction<T> work) throws SQLException { return work.apply(mockMysqlConn(preparedSqls)); }
+            @Override public <T> T inTransaction(SqlFunction<T> work) throws SQLException { return work.apply(mockMysqlConn(preparedSqls)); }
+        };
+        SchemaMigration mig = SchemaMigration.create("core")
+                .step(1, "Init", "SELECT 1", "CREATE TABLE IF NOT EXISTS {prefix}demo (id INT PRIMARY KEY)");
+        assertEquals(0, mig.migrate(fakeMaria));
+        assertTrue(preparedSqls.stream().anyMatch(sql -> sql.startsWith("INSERT IGNORE INTO pq_schema_migrations")),
+                "MariaDB migration must use INSERT IGNORE INTO, saw: " + preparedSqls);
+    }
+
+    @Test
+    void pooledConnectionValidationIsThrottledByValidationIntervalMs() throws Exception {
+        AtomicLong nowMs = new AtomicLong(1000L);
+        AtomicInteger createdCount = new AtomicInteger();
+        AtomicInteger isValidCalls = new AtomicInteger();
+        AtomicBoolean nextIsValidResult = new AtomicBoolean(true);
+
+        DatabaseConfig cfg = DatabaseConfig.mysql("127.0.0.1", 3306, "test", "root", "")
+                .poolSize(2)
+                .validationIntervalMs(500L)
+                .build();
+
+        try (DatabaseImpl db = new DatabaseImpl(cfg, null, () -> {
+            int id = createdCount.incrementAndGet();
+            return stubValidatingConnection(id, isValidCalls, nextIsValidResult);
+        }, nowMs::get)) {
+            db.open();
+            assertEquals(1, createdCount.get());
+            assertEquals(0, isValidCalls.get());
+
+            // 在 500ms 节流窗口内多次借出，完全跳过 isValid(2) 网络探活
+            nowMs.set(1100L);
+            assertEquals("conn-1", db.withConnection(Connection::getSchema));
+            nowMs.set(1499L);
+            assertEquals("conn-1", db.withConnection(Connection::getSchema));
+            assertEquals(0, isValidCalls.get());
+
+            // 达到 500ms 后触发一次 isValid(2) 探活并刷新时间戳
+            nowMs.set(1500L);
+            assertEquals("conn-1", db.withConnection(Connection::getSchema));
+            assertEquals(1, isValidCalls.get());
+
+            // 再次在 500ms 内借出继续跳过
+            nowMs.set(1800L);
+            assertEquals("conn-1", db.withConnection(Connection::getSchema));
+            assertEquals(1, isValidCalls.get());
+
+            // 超过 500ms 且探活失败时自动淘汰死连接并重建新连接
+            nextIsValidResult.set(false);
+            nowMs.set(2100L);
+            assertEquals("conn-2", db.withConnection(Connection::getSchema));
+            assertEquals(2, isValidCalls.get());
+            assertEquals(2, createdCount.get());
+        }
+
+        // validationIntervalMs = 0 表示禁用节流（每次借出均探活）
+        isValidCalls.set(0);
+        nextIsValidResult.set(true);
+        DatabaseConfig alwaysValidateCfg = DatabaseConfig.mariadb("127.0.0.1", 3306, "test", "root", "")
+                .poolSize(1)
+                .validationIntervalMs(0L)
+                .build();
+        try (DatabaseImpl db = new DatabaseImpl(alwaysValidateCfg, null,
+                () -> stubValidatingConnection(1, isValidCalls, nextIsValidResult), nowMs::get)) {
+            db.open();
+            db.withConnection(Connection::getSchema);
+            db.withConnection(Connection::getSchema);
+            assertEquals(2, isValidCalls.get());
+        }
+    }
+
+    private static Connection stubValidatingConnection(
+            final int id,
+            final AtomicInteger isValidCalls,
+            final AtomicBoolean validFlag
+    ) {
+        final AtomicBoolean closed = new AtomicBoolean(false);
+        return (Connection) java.lang.reflect.Proxy.newProxyInstance(
+                Connection.class.getClassLoader(),
+                new Class<?>[]{Connection.class},
+                (proxy, method, args) -> {
+                    String name = method.getName();
+                    if ("isClosed".equals(name)) {
+                        return closed.get();
+                    }
+                    if ("close".equals(name)) {
+                        closed.set(true);
+                        return null;
+                    }
+                    if ("isValid".equals(name)) {
+                        isValidCalls.incrementAndGet();
+                        return !closed.get() && validFlag.get();
+                    }
+                    if ("getSchema".equals(name)) {
+                        return "conn-" + id;
+                    }
+                    return null;
+                });
     }
 
     private static Connection mockMysqlConn(final List<String> preparedSqls) {

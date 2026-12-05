@@ -1,5 +1,8 @@
 package cn.yvmou.ylib.module;
 
+import cn.yvmou.ylib.bossbar.BossBarColor;
+import cn.yvmou.ylib.bossbar.BossBarOverlay;
+import cn.yvmou.ylib.bossbar.BossBarService;
 import cn.yvmou.ylib.command.CommandManager;
 import cn.yvmou.ylib.command.tree.CommandNode;
 import cn.yvmou.ylib.event.RespawnContext;
@@ -10,6 +13,7 @@ import cn.yvmou.ylib.scheduler.UniversalScheduler;
 import cn.yvmou.ylib.scheduler.UniversalTask;
 import org.bukkit.Location;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.Player;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.plugin.Plugin;
@@ -45,6 +49,48 @@ public interface ModuleContext {
 
     @NotNull
     RespawnService getRespawnService();
+
+    @NotNull
+    BossBarService getBossBarService();
+
+    // ========== BossBar 托管 ==========
+
+    /** 纳管指定 BossBar 键名，模块停用或启用失败时自动调用 {@link BossBarService#hideKeyAll(String)}。 */
+    void trackBossBarKey(@NotNull String key);
+
+    /** 通过托管 BossBar 服务向玩家显示/更新指定键名 BossBar，并自动纳管该键名以便模块停用时清理。 */
+    void showBossBar(
+            @NotNull Player player,
+            @NotNull String key,
+            @NotNull String title,
+            float progress,
+            @NotNull BossBarColor color,
+            @NotNull BossBarOverlay overlay
+    );
+
+    /** 更新玩家已显示的指定键名 BossBar（完整字段）。 */
+    boolean updateBossBar(
+            @NotNull Player player,
+            @NotNull String key,
+            @NotNull String title,
+            float progress,
+            @NotNull BossBarColor color,
+            @NotNull BossBarOverlay overlay
+    );
+
+    /** 仅更新玩家已显示的指定键名 BossBar 的标题与进度。 */
+    boolean updateBossBar(
+            @NotNull Player player,
+            @NotNull String key,
+            @NotNull String title,
+            float progress
+    );
+
+    /** 隐藏玩家的指定键名 BossBar。 */
+    void hideBossBar(@NotNull Player player, @NotNull String key);
+
+    /** 隐藏全部玩家的指定键名 BossBar。 */
+    void hideBossBarKeyAll(@NotNull String key);
 
     // ========== 事件监听托管 ==========
 

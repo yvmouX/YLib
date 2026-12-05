@@ -1,6 +1,9 @@
 package cn.yvmou.ylib.module;
 
 import cn.yvmou.ylib.ServerType;
+import cn.yvmou.ylib.bossbar.BossBarColor;
+import cn.yvmou.ylib.bossbar.BossBarOverlay;
+import cn.yvmou.ylib.bossbar.BossBarService;
 import cn.yvmou.ylib.command.CommandManager;
 import cn.yvmou.ylib.command.annotation.Command;
 import cn.yvmou.ylib.command.tree.CommandNode;
@@ -29,8 +32,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -61,10 +66,11 @@ class ModuleManagerImplTest {
         RespawnSubscription postRespawnSub = mock(RespawnSubscription.class);
         when(respawnService.onRespawn(eq(plugin), eq(EventPriority.HIGH), any())).thenReturn(respawnSub);
         when(respawnService.onPostRespawn(eq(plugin), eq(EventPriority.NORMAL), any())).thenReturn(postRespawnSub);
+        BossBarService bossBarService = mock(BossBarService.class);
         TestScheduler scheduler = TestScheduler.immediate();
 
         ModuleManagerImpl manager = new ModuleManagerImpl(
-                plugin, logger, commandManager, () -> scheduler, () -> respawnService, false);
+                plugin, logger, commandManager, () -> scheduler, () -> respawnService, () -> bossBarService, false);
         assertFalse(manager.isDefaultEnabled());
 
         List<String> events = new ArrayList<String>();
@@ -181,9 +187,10 @@ class ModuleManagerImplTest {
         RespawnService respawnService = mock(RespawnService.class);
         RespawnSubscription leakedRespawnSub = mock(RespawnSubscription.class);
         when(respawnService.onRespawn(eq(plugin), eq(EventPriority.NORMAL), any())).thenReturn(leakedRespawnSub);
+        BossBarService bossBarService = mock(BossBarService.class);
         TestScheduler scheduler = TestScheduler.immediate();
         ModuleManagerImpl manager = new ModuleManagerImpl(
-                plugin, logger, commandManager, () -> scheduler, () -> respawnService, false);
+                plugin, logger, commandManager, () -> scheduler, () -> respawnService, () -> bossBarService, false);
 
         AtomicBoolean rolledBack = new AtomicBoolean(false);
         final UniversalTask[] leakedTask = new UniversalTask[1];
@@ -236,9 +243,10 @@ class ModuleManagerImplTest {
         Logger logger = mock(Logger.class);
         CommandManager commandManager = mock(CommandManager.class);
         RespawnService respawnService = mock(RespawnService.class);
+        BossBarService bossBarService = mock(BossBarService.class);
         TestScheduler scheduler = TestScheduler.immediate();
         ModuleManagerImpl manager = new ModuleManagerImpl(
-                plugin, logger, commandManager, () -> scheduler, () -> respawnService, false);
+                plugin, logger, commandManager, () -> scheduler, () -> respawnService, () -> bossBarService, false);
 
         List<String> order = new ArrayList<String>();
         for (final String id : Arrays.asList("first", "second", "third")) {
@@ -287,8 +295,9 @@ class ModuleManagerImplTest {
             TestScheduler scheduler = TestScheduler.immediate().folia(false);
             RespawnServiceImpl respawnService = new RespawnServiceImpl(plugin, ServerType.SPIGOT, () -> scheduler, logger);
 
+            BossBarService bossBarService = mock(BossBarService.class);
             ModuleManagerImpl manager = new ModuleManagerImpl(
-                    plugin, logger, commandManager, () -> scheduler, () -> respawnService, false);
+                    plugin, logger, commandManager, () -> scheduler, () -> respawnService, () -> bossBarService, false);
 
             World world = mock(World.class);
             Location hub = new Location(world, 42.5, 80.0, 42.5);
@@ -341,5 +350,150 @@ class ModuleManagerImplTest {
         } finally {
             HandlerList.unregisterAll();
         }
+    }
+
+    @Test
+    void moduleContextTracksAndCleansUpBossBarKeysOnDisableAndRollback() {
+        Plugin plugin = mock(Plugin.class);
+        Logger logger = mock(Logger.class);
+        CommandManager commandManager = mock(CommandManager.class);
+        RespawnService respawnService = mock(RespawnService.class);
+        BossBarService bossBarService = mock(BossBarService.class);
+        TestScheduler scheduler = TestScheduler.immediate();
+        Player player = mock(Player.class);
+
+        ModuleManagerImpl manager = new ModuleManagerImpl(
+                plugin, logger, commandManager, () -> scheduler, () -> respawnService, () -> bossBarService, false);
+
+        manager.register(new PluginModule("onboarding") {
+            @Override
+            protected void onEnable(ModuleContext context) {
+                context.showBossBar(player, "pq_guide", "新手引导", 0.2f, BossBarColor.YELLOW, BossBarOverlay.NOTCHED_6);
+                context.trackBossBarKey("pq_hint");
+            }
+        });
+
+        manager.register(new PluginModule("broken_bar") {
+            @Override
+            protected void onEnable(ModuleContext context) {
+                context.trackBossBarKey("broken_key");
+                throw new RuntimeException("enable failed");
+            }
+        });
+
+        assertTrue(manager.enableModule("onboarding"));
+        verify(bossBarService).show(player, "pq_guide", "新手引导", 0.2f, BossBarColor.YELLOW, BossBarOverlay.NOTCHED_6);
+
+        assertTrue(manager.disableModule("onboarding"));
+        verify(bossBarService).hideKeyAll("pq_guide");
+        verify(bossBarService).hideKeyAll("pq_hint");
+
+        assertFalse(manager.enableModule("broken_bar"));
+        verify(bossBarService).hideKeyAll("broken_key");
+    }
+
+    @Test
+    void topologicalEnableAndReverseTopologicalDisableRespectDependencies() {
+        Plugin plugin = mock(Plugin.class);
+        Logger logger = mock(Logger.class);
+        CommandManager commandManager = mock(CommandManager.class);
+        RespawnService respawnService = mock(RespawnService.class);
+        BossBarService bossBarService = mock(BossBarService.class);
+        TestScheduler scheduler = TestScheduler.immediate();
+
+        ModuleManagerImpl manager = new ModuleManagerImpl(
+                plugin, logger, commandManager, () -> scheduler, () -> respawnService, () -> bossBarService, false);
+
+        List<String> order = new ArrayList<String>();
+        // 故意倒序注册：battlepass 依赖 quest，quest 依赖 storage；independent 无依赖
+        manager.register(depModule("battlepass", order, "quest"));
+        manager.register(depModule("quest", order, "storage"));
+        manager.register(depModule("independent", order));
+        manager.register(depModule("storage", order));
+
+        assertEquals(Arrays.asList("independent", "storage", "quest", "battlepass"), manager.resolveEnableOrder());
+
+        manager.enableAll();
+        manager.disableAll();
+
+        assertEquals(Arrays.asList(
+                "+independent", "+storage", "+quest", "+battlepass",
+                "-battlepass", "-quest", "-storage", "-independent"
+        ), order);
+    }
+
+    @Test
+    void missingDependencyAndCyclesAreReportedClearlyWithExceptionIsolation() {
+        Plugin plugin = mock(Plugin.class);
+        Logger logger = mock(Logger.class);
+        CommandManager commandManager = mock(CommandManager.class);
+        RespawnService respawnService = mock(RespawnService.class);
+        BossBarService bossBarService = mock(BossBarService.class);
+        TestScheduler scheduler = TestScheduler.immediate();
+
+        // 1. 循环依赖 + 独立健康模块
+        ModuleManagerImpl cyclicManager = new ModuleManagerImpl(
+                plugin, logger, commandManager, () -> scheduler, () -> respawnService, () -> bossBarService, false);
+        List<String> events = new ArrayList<String>();
+        cyclicManager.register(depModule("alpha", events, "beta"));
+        cyclicManager.register(depModule("beta", events, "alpha"));
+        cyclicManager.register(depModule("healthy", events));
+
+        IllegalStateException cycleEx = assertThrows(IllegalStateException.class, cyclicManager::resolveEnableOrder);
+        assertTrue(cycleEx.getMessage().contains("Cyclic"), "Expected cycle diagnostic, got: " + cycleEx.getMessage());
+
+        cyclicManager.enableAll();
+        assertEquals(ModuleState.FAILED, cyclicManager.getState("alpha"));
+        assertEquals(ModuleState.FAILED, cyclicManager.getState("beta"));
+        assertNotNull(cyclicManager.getModule("alpha").get().getLastError());
+        assertTrue(cyclicManager.getModule("alpha").get().getLastError().getMessage().contains("alpha -> beta -> alpha"));
+        assertEquals(ModuleState.ENABLED, cyclicManager.getState("healthy"));
+        assertEquals(Collections.singletonList("+healthy"), events);
+
+        // 2. 缺失依赖 + 上游启动失败传染隔离
+        ModuleManagerImpl missingManager = new ModuleManagerImpl(
+                plugin, logger, commandManager, () -> scheduler, () -> respawnService, () -> bossBarService, false);
+        List<String> events2 = new ArrayList<String>();
+        missingManager.register(depModule("needs_missing", events2, "ghost"));
+        missingManager.register(new PluginModule("broken_base") {
+            @Override
+            protected void onEnable(ModuleContext context) {
+                throw new RuntimeException("db unreachable");
+            }
+        });
+        missingManager.register(depModule("child_of_broken", events2, "broken_base"));
+        missingManager.register(depModule("ok", events2));
+
+        IllegalStateException missingEx = assertThrows(IllegalStateException.class, missingManager::resolveEnableOrder);
+        assertTrue(missingEx.getMessage().contains("Missing dependency 'ghost'"),
+                "Expected missing dependency diagnostic, got: " + missingEx.getMessage());
+
+        missingManager.enableAll();
+        assertEquals(ModuleState.FAILED, missingManager.getState("needs_missing"));
+        assertTrue(missingManager.getModule("needs_missing").get().getLastError().getMessage().contains("ghost"));
+        assertEquals(ModuleState.FAILED, missingManager.getState("broken_base"));
+        assertEquals(ModuleState.FAILED, missingManager.getState("child_of_broken"));
+        assertEquals(ModuleState.ENABLED, missingManager.getState("ok"));
+        assertEquals(Collections.singletonList("+ok"), events2);
+    }
+
+    private static PluginModule depModule(final String id, final List<String> log, final String... deps) {
+        final Set<String> depSet = new LinkedHashSet<String>(Arrays.asList(deps));
+        return new PluginModule(id) {
+            @Override
+            public Set<String> dependencies() {
+                return depSet;
+            }
+
+            @Override
+            protected void onEnable(ModuleContext context) {
+                log.add("+" + id);
+            }
+
+            @Override
+            protected void onDisable() {
+                log.add("-" + id);
+            }
+        };
     }
 }

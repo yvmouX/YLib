@@ -13,12 +13,13 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 /**
  * {@link Database} 的默认实现：
  * <ul>
  *   <li>SQLite：单连接 + WAL + busy_timeout + 同步串行，杜绝多线程 SQLITE_BUSY；</li>
- *   <li>MySQL：基于公平 {@link Semaphore} 并发上限与获取超时的轻量连接池 + {@link Connection#isValid(int)} 探活与自动重连。</li>
+ *   <li>MySQL / MariaDB：基于公平 {@link Semaphore} 并发上限与获取超时的轻量连接池 + 按 {@code validationIntervalMs} 节流的 {@link Connection#isValid(int)} 探活与自动重连。</li>
  * </ul>
  */
 public final class DatabaseImpl implements Database {
@@ -28,29 +29,50 @@ public final class DatabaseImpl implements Database {
         Connection create() throws SQLException;
     }
 
+    private static final class PooledConnection {
+        final Connection connection;
+        long lastValidatedAtMs;
+
+        PooledConnection(@NotNull Connection connection, long lastValidatedAtMs) {
+            this.connection = connection;
+            this.lastValidatedAtMs = lastValidatedAtMs;
+        }
+    }
+
     private final DatabaseConfig config;
     @Nullable
     private final Logger logger;
     @Nullable
     private final ConnectionFactory connectionFactoryOverride;
+    private final LongSupplier clockMs;
 
     private final Object sqliteLock = new Object();
-    private final Deque<Connection> mysqlPool = new ArrayDeque<Connection>();
-    private final Semaphore mysqlPermits;
+    private final Deque<PooledConnection> connectionPool = new ArrayDeque<PooledConnection>();
+    private final Semaphore poolPermits;
 
     private volatile boolean open;
     private String jdbcUrl;
     private Connection sqliteConn;
 
     public DatabaseImpl(@NotNull DatabaseConfig config, @Nullable Logger logger) {
-        this(config, logger, null);
+        this(config, logger, null, System::currentTimeMillis);
     }
 
     DatabaseImpl(@NotNull DatabaseConfig config, @Nullable Logger logger, @Nullable ConnectionFactory connectionFactoryOverride) {
+        this(config, logger, connectionFactoryOverride, System::currentTimeMillis);
+    }
+
+    DatabaseImpl(
+            @NotNull DatabaseConfig config,
+            @Nullable Logger logger,
+            @Nullable ConnectionFactory connectionFactoryOverride,
+            @NotNull LongSupplier clockMs
+    ) {
         this.config = config;
         this.logger = logger;
         this.connectionFactoryOverride = connectionFactoryOverride;
-        this.mysqlPermits = new Semaphore(config.getPoolSize(), true);
+        this.clockMs = clockMs;
+        this.poolPermits = new Semaphore(config.getPoolSize(), true);
     }
 
     @Override
@@ -68,6 +90,9 @@ public final class DatabaseImpl implements Database {
     @Override
     @NotNull
     public String describe() {
+        if (isMariaDb()) {
+            return "MariaDB " + config.getHost() + ":" + config.getPort() + "/" + config.getDatabase();
+        }
         if (isMysql()) {
             return "MySQL " + config.getHost() + ":" + config.getPort() + "/" + config.getDatabase();
         }
@@ -80,29 +105,27 @@ public final class DatabaseImpl implements Database {
         if (open) {
             return;
         }
-        if (isMysql()) {
+        if (isMysqlCompatible()) {
             if (connectionFactoryOverride == null) {
-                loadDriver("com.mysql.cj.jdbc.Driver");
-                String params = config.getParameters();
-                this.jdbcUrl = "jdbc:mysql://" + config.getHost() + ":" + config.getPort() + "/" + config.getDatabase()
-                        + (params.isEmpty() ? "" : "?" + params);
+                loadDriver(driverClassFor(config.getType()));
+                this.jdbcUrl = buildJdbcUrl(config);
             }
             // 立即建立并归还一条连接以验证凭据与连通性（受 Semaphore 许可管辖）
-            Connection probe = borrowMysql();
+            PooledConnection probe = borrowPooled();
             try {
-                // 标记 open 为 true 后再归还到连接池，避免 releaseMysql 认为未开启而直接关闭探针连接
+                // 标记 open 为 true 后再归还到连接池，避免 releasePooled 认为未开启而直接关闭探针连接
                 this.open = true;
-                releaseMysql(probe);
+                releasePooled(probe);
             } catch (Throwable ex) {
                 this.open = false;
-                closeQuietly(probe);
+                closeQuietly(probe.connection);
                 throw ex;
             } finally {
-                mysqlPermits.release();
+                poolPermits.release();
             }
         } else {
             if (connectionFactoryOverride == null) {
-                loadDriver("org.sqlite.JDBC");
+                loadDriver(driverClassFor(DatabaseType.SQLITE));
                 File file = config.getSqliteFile();
                 if (file == null) {
                     throw new SQLException("SQLite file must not be null");
@@ -131,23 +154,23 @@ public final class DatabaseImpl implements Database {
     @Override
     public <T> T withConnection(@NotNull SqlFunction<T> work) throws SQLException {
         ensureOpen();
-        if (isMysql()) {
-            Connection conn = borrowMysql();
+        if (isMysqlCompatible()) {
+            PooledConnection entry = borrowPooled();
             boolean broken = false;
             try {
-                return work.apply(conn);
+                return work.apply(entry.connection);
             } catch (SQLException ex) {
-                broken = !isAlive(conn);
+                broken = !isAlive(entry.connection);
                 throw ex;
             } finally {
                 try {
                     if (broken) {
-                        closeQuietly(conn);
+                        closeQuietly(entry.connection);
                     } else {
-                        releaseMysql(conn);
+                        releasePooled(entry);
                     }
                 } finally {
-                    mysqlPermits.release();
+                    poolPermits.release();
                 }
             }
         }
@@ -160,23 +183,23 @@ public final class DatabaseImpl implements Database {
     @Override
     public <T> T inTransaction(@NotNull SqlFunction<T> work) throws SQLException {
         ensureOpen();
-        if (isMysql()) {
-            Connection conn = borrowMysql();
+        if (isMysqlCompatible()) {
+            PooledConnection entry = borrowPooled();
             boolean broken = false;
             try {
-                return runTransaction(conn, work);
+                return runTransaction(entry.connection, work);
             } catch (SQLException ex) {
-                broken = !isAlive(conn);
+                broken = !isAlive(entry.connection);
                 throw ex;
             } finally {
                 try {
                     if (broken) {
-                        closeQuietly(conn);
+                        closeQuietly(entry.connection);
                     } else {
-                        releaseMysql(conn);
+                        releasePooled(entry);
                     }
                 } finally {
-                    mysqlPermits.release();
+                    poolPermits.release();
                 }
             }
         }
@@ -221,11 +244,35 @@ public final class DatabaseImpl implements Database {
             closeQuietly(sqliteConn);
             sqliteConn = null;
         }
-        synchronized (mysqlPool) {
-            while (!mysqlPool.isEmpty()) {
-                closeQuietly(mysqlPool.pollFirst());
+        synchronized (connectionPool) {
+            while (!connectionPool.isEmpty()) {
+                PooledConnection entry = connectionPool.pollFirst();
+                if (entry != null) {
+                    closeQuietly(entry.connection);
+                }
             }
         }
+    }
+
+    @NotNull
+    static String driverClassFor(@NotNull DatabaseType type) {
+        switch (type) {
+            case MARIADB:
+                return "org.mariadb.jdbc.Driver";
+            case MYSQL:
+                return "com.mysql.cj.jdbc.Driver";
+            case SQLITE:
+            default:
+                return "org.sqlite.JDBC";
+        }
+    }
+
+    @NotNull
+    static String buildJdbcUrl(@NotNull DatabaseConfig config) {
+        String scheme = config.getType() == DatabaseType.MARIADB ? "jdbc:mariadb://" : "jdbc:mysql://";
+        String params = config.getParameters();
+        return scheme + config.getHost() + ":" + config.getPort() + "/" + config.getDatabase()
+                + (params.isEmpty() ? "" : "?" + params);
     }
 
     private void ensureOpen() throws SQLException {
@@ -253,65 +300,76 @@ public final class DatabaseImpl implements Database {
     }
 
     /**
-     * 受 {@link Semaphore} 并发连接上限与超时保护的 MySQL 连接借用。
-     * 调用方必须在 {@code finally} 中归还连接并释放一次 {@code mysqlPermits}。
+     * 受 {@link Semaphore} 并发连接上限与超时保护的 MySQL / MariaDB 连接借用。
+     * 调用方必须在 {@code finally} 中归还连接并释放一次 {@code poolPermits}。
      */
-    private Connection borrowMysql() throws SQLException {
+    private PooledConnection borrowPooled() throws SQLException {
         boolean acquired;
         try {
-            acquired = mysqlPermits.tryAcquire(config.getBorrowTimeoutMs(), TimeUnit.MILLISECONDS);
+            acquired = poolPermits.tryAcquire(config.getBorrowTimeoutMs(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
-            throw new SQLException("Interrupted while waiting for MySQL connection", ex);
+            throw new SQLException("Interrupted while waiting for database connection", ex);
         }
         if (!acquired) {
             throw new SQLException("Timed out after " + config.getBorrowTimeoutMs()
-                    + "ms waiting for MySQL connection (poolSize=" + config.getPoolSize() + ")");
+                    + "ms waiting for " + config.getType() + " connection (poolSize=" + config.getPoolSize() + ")");
         }
         try {
+            long validationIntervalMs = config.getValidationIntervalMs();
             while (true) {
-                Connection conn;
-                synchronized (mysqlPool) {
-                    conn = mysqlPool.pollFirst();
+                PooledConnection entry;
+                synchronized (connectionPool) {
+                    entry = connectionPool.pollFirst();
                 }
-                if (conn == null) {
-                    return createConnection();
+                long now = clockMs.getAsLong();
+                if (entry == null) {
+                    return new PooledConnection(createConnection(), now);
                 }
-                if (isAlive(conn)) {
-                    return conn;
+                if (isClosedQuietly(entry.connection)) {
+                    closeQuietly(entry.connection);
+                    continue;
                 }
-                closeQuietly(conn);
+                if (validationIntervalMs <= 0L || (now - entry.lastValidatedAtMs) >= validationIntervalMs) {
+                    if (isAlive(entry.connection)) {
+                        entry.lastValidatedAtMs = now;
+                        return entry;
+                    }
+                    closeQuietly(entry.connection);
+                    continue;
+                }
+                return entry;
             }
         } catch (Throwable ex) {
-            mysqlPermits.release();
+            poolPermits.release();
             if (ex instanceof SQLException) {
                 throw (SQLException) ex;
             }
             if (ex instanceof RuntimeException) {
                 throw (RuntimeException) ex;
             }
-            throw new SQLException("Failed to acquire MySQL connection", ex);
+            throw new SQLException("Failed to acquire " + config.getType() + " connection", ex);
         }
     }
 
-    private void releaseMysql(Connection conn) {
-        if (conn == null) {
+    private void releasePooled(@Nullable PooledConnection entry) {
+        if (entry == null) {
             return;
         }
-        synchronized (mysqlPool) {
-            if (open && mysqlPool.size() < config.getPoolSize()) {
-                mysqlPool.addFirst(conn);
+        synchronized (connectionPool) {
+            if (open && connectionPool.size() < config.getPoolSize()) {
+                connectionPool.addFirst(entry);
                 return;
             }
         }
-        closeQuietly(conn);
+        closeQuietly(entry.connection);
     }
 
     private Connection createConnection() throws SQLException {
         if (connectionFactoryOverride != null) {
             return connectionFactoryOverride.create();
         }
-        if (isMysql()) {
+        if (isMysqlCompatible()) {
             return DriverManager.getConnection(jdbcUrl, config.getUsername(), config.getPassword());
         }
         return DriverManager.getConnection(jdbcUrl);
@@ -325,7 +383,18 @@ public final class DatabaseImpl implements Database {
         }
     }
 
-    private static boolean isAlive(Connection conn) {
+    private static boolean isClosedQuietly(@Nullable Connection conn) {
+        if (conn == null) {
+            return true;
+        }
+        try {
+            return conn.isClosed();
+        } catch (SQLException ignored) {
+            return true;
+        }
+    }
+
+    private static boolean isAlive(@Nullable Connection conn) {
         try {
             return conn != null && !conn.isClosed() && conn.isValid(2);
         } catch (SQLException ignored) {
@@ -333,7 +402,7 @@ public final class DatabaseImpl implements Database {
         }
     }
 
-    private static void closeQuietly(Connection conn) {
+    private static void closeQuietly(@Nullable Connection conn) {
         if (conn == null) {
             return;
         }

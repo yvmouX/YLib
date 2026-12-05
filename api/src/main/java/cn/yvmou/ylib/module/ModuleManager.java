@@ -4,6 +4,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -57,12 +58,21 @@ public interface ModuleManager {
     void reloadAll();
 
     /**
-     * 启用所有已注册模块（逐个异常隔离）。
+     * 解析全部已注册模块的拓扑启用顺序（先依赖后被依赖；无依赖约束时保持注册顺序）。
+     * <p>
+     * 若存在缺失依赖或循环依赖，抛出包含详细诊断信息的 {@link IllegalStateException}。
+     * </p>
+     */
+    @NotNull
+    List<String> resolveEnableOrder();
+
+    /**
+     * 启用所有已注册模块（按依赖拓扑顺序，逐个异常隔离）。
      */
     void enableAll();
 
     /**
-     * 按注册逆序停用所有已启用模块（逐个异常隔离，推荐在插件 {@code onDisable} 调用）。
+     * 按依赖逆拓扑顺序停用所有已启用模块（先停被依赖方/上层模块，再停底层依赖，逐个异常隔离，推荐在插件 {@code onDisable} 调用）。
      */
     void disableAll();
 

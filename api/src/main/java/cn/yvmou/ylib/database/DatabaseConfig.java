@@ -7,13 +7,18 @@ import org.jetbrains.annotations.Nullable;
 import java.io.File;
 
 /**
- * 数据库连接配置（不可变，支持 SQLite 与 MySQL）。
+ * 数据库连接配置（不可变，支持 SQLite、MySQL 与 MariaDB）。
  */
 public final class DatabaseConfig {
 
     public static final String DEFAULT_MYSQL_PARAMS =
             "useSSL=false&allowPublicKeyRetrieval=true&characterEncoding=utf8"
                     + "&serverTimezone=UTC&createDatabaseIfNotExist=true&rewriteBatchedStatements=true";
+
+    public static final String DEFAULT_MARIADB_PARAMS =
+            "sslMode=disable&characterEncoding=utf8&createDatabaseIfNotExist=true";
+
+    public static final long DEFAULT_VALIDATION_INTERVAL_MS = 500L;
 
     private final DatabaseType type;
     private final File sqliteFile;
@@ -26,6 +31,7 @@ public final class DatabaseConfig {
     private final String parameters;
     private final int poolSize;
     private final long borrowTimeoutMs;
+    private final long validationIntervalMs;
     private final String tablePrefix;
 
     private DatabaseConfig(Builder b) {
@@ -40,6 +46,7 @@ public final class DatabaseConfig {
         this.parameters = b.parameters;
         this.poolSize = b.poolSize;
         this.borrowTimeoutMs = b.borrowTimeoutMs;
+        this.validationIntervalMs = b.validationIntervalMs;
         this.tablePrefix = b.tablePrefix;
     }
 
@@ -52,6 +59,17 @@ public final class DatabaseConfig {
     public static Builder mysql(@NotNull String host, int port, @NotNull String database,
                                 @NotNull String username, @NotNull String password) {
         return new Builder(DatabaseType.MYSQL)
+                .host(host)
+                .port(port)
+                .database(database)
+                .username(username)
+                .password(password);
+    }
+
+    @NotNull
+    public static Builder mariadb(@NotNull String host, int port, @NotNull String database,
+                                  @NotNull String username, @NotNull String password) {
+        return new Builder(DatabaseType.MARIADB)
                 .host(host)
                 .port(port)
                 .database(database)
@@ -90,17 +108,26 @@ public final class DatabaseConfig {
         String sqliteName = section.getString("sqlite-file", defaultSqliteName);
         int busyTimeout = Math.max(500, section.getInt("busy-timeout-ms", 5000));
 
-        ConfigurationSection mysql = section.getConfigurationSection("mysql");
-        String host = mysql == null ? "127.0.0.1" : mysql.getString("host", "127.0.0.1");
-        int port = mysql == null ? 3306 : mysql.getInt("port", 3306);
-        String db = mysql == null ? "minecraft" : mysql.getString("database", "minecraft");
-        String user = mysql == null ? "root" : mysql.getString("username", "root");
-        String pass = mysql == null ? "" : mysql.getString("password", "");
-        int pool = mysql == null ? 8 : Math.max(1, mysql.getInt("pool-size", 8));
-        long borrowTimeout = mysql == null
+        ConfigurationSection poolSec = type == DatabaseType.MARIADB
+                ? section.getConfigurationSection("mariadb")
+                : section.getConfigurationSection("mysql");
+        if (poolSec == null && type == DatabaseType.MARIADB) {
+            poolSec = section.getConfigurationSection("mysql");
+        }
+        String defaultParams = type == DatabaseType.MARIADB ? DEFAULT_MARIADB_PARAMS : DEFAULT_MYSQL_PARAMS;
+        String host = poolSec == null ? "127.0.0.1" : poolSec.getString("host", "127.0.0.1");
+        int port = poolSec == null ? 3306 : poolSec.getInt("port", 3306);
+        String db = poolSec == null ? "minecraft" : poolSec.getString("database", "minecraft");
+        String user = poolSec == null ? "root" : poolSec.getString("username", "root");
+        String pass = poolSec == null ? "" : poolSec.getString("password", "");
+        int pool = poolSec == null ? 8 : Math.max(1, poolSec.getInt("pool-size", 8));
+        long borrowTimeout = poolSec == null
                 ? 10000L
-                : Math.max(100L, mysql.getLong("borrow-timeout-ms", mysql.getLong("connection-timeout-ms", 10000L)));
-        String params = mysql == null ? DEFAULT_MYSQL_PARAMS : mysql.getString("parameters", DEFAULT_MYSQL_PARAMS);
+                : Math.max(100L, poolSec.getLong("borrow-timeout-ms", poolSec.getLong("connection-timeout-ms", 10000L)));
+        long validationInterval = poolSec == null
+                ? DEFAULT_VALIDATION_INTERVAL_MS
+                : Math.max(0L, poolSec.getLong("validation-interval-ms", DEFAULT_VALIDATION_INTERVAL_MS));
+        String params = poolSec == null ? defaultParams : poolSec.getString("parameters", defaultParams);
 
         return new Builder(type)
                 .sqliteFile(new File(dataFolder, sqliteName))
@@ -112,6 +139,7 @@ public final class DatabaseConfig {
                 .password(pass)
                 .poolSize(pool)
                 .borrowTimeoutMs(borrowTimeout)
+                .validationIntervalMs(validationInterval)
                 .parameters(params)
                 .tablePrefix(prefix)
                 .build();
@@ -165,10 +193,17 @@ public final class DatabaseConfig {
     }
 
     /**
-     * MySQL 连接池获取连接的最大等待超时时间（毫秒，默认 10000ms）。
+     * MySQL / MariaDB 连接池获取连接的最大等待超时时间（毫秒，默认 10000ms）。
      */
     public long getBorrowTimeoutMs() {
         return borrowTimeoutMs;
+    }
+
+    /**
+     * MySQL / MariaDB 池化连接借出时的 {@code isValid} 探活节流间隔（毫秒，默认 500ms；{@code 0} 表示每次借出均探活）。
+     */
+    public long getValidationIntervalMs() {
+        return validationIntervalMs;
     }
 
     @NotNull
@@ -185,13 +220,15 @@ public final class DatabaseConfig {
         private String database = "minecraft";
         private String username = "root";
         private String password = "";
-        private String parameters = DEFAULT_MYSQL_PARAMS;
+        private String parameters;
         private int poolSize = 8;
         private long borrowTimeoutMs = 10000L;
+        private long validationIntervalMs = DEFAULT_VALIDATION_INTERVAL_MS;
         private String tablePrefix = "";
 
         public Builder(@NotNull DatabaseType type) {
             this.type = type;
+            this.parameters = type == DatabaseType.MARIADB ? DEFAULT_MARIADB_PARAMS : DEFAULT_MYSQL_PARAMS;
         }
 
         public Builder sqliteFile(@NotNull File file) {
@@ -241,6 +278,11 @@ public final class DatabaseConfig {
 
         public Builder borrowTimeoutMs(long borrowTimeoutMs) {
             this.borrowTimeoutMs = Math.max(100L, borrowTimeoutMs);
+            return this;
+        }
+
+        public Builder validationIntervalMs(long validationIntervalMs) {
+            this.validationIntervalMs = Math.max(0L, validationIntervalMs);
             return this;
         }
 

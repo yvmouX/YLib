@@ -42,3 +42,4 @@ tmp/
 /core/module/build
 /core/messaging/build
 /core/event/build
+/core/bossbar/build

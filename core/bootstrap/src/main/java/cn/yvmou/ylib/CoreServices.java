@@ -1,5 +1,7 @@
 package cn.yvmou.ylib;
 
+import cn.yvmou.ylib.bossbar.BossBarService;
+import cn.yvmou.ylib.bossbar.BossBarServiceImpl;
 import cn.yvmou.ylib.command.CommandManager;
 import cn.yvmou.ylib.command.CommandManagerImpl;
 import cn.yvmou.ylib.config.ConfigurationManager;
@@ -63,9 +65,20 @@ public class CoreServices implements YLibServices {
             @NotNull CommandManager commandManager,
             @NotNull Supplier<UniversalScheduler> schedulerSupplier,
             @NotNull Supplier<RespawnService> respawnServiceSupplier,
+            @NotNull Supplier<BossBarService> bossBarServiceSupplier,
             boolean defaultEnabled
     ) {
-        return new ModuleManagerImpl(plugin, logger, commandManager, schedulerSupplier, respawnServiceSupplier, defaultEnabled);
+        return new ModuleManagerImpl(
+                plugin, logger, commandManager, schedulerSupplier, respawnServiceSupplier, bossBarServiceSupplier, defaultEnabled);
+    }
+
+    @Override
+    public BossBarService createBossBarService(
+            @NotNull Plugin plugin,
+            @NotNull Supplier<UniversalScheduler> schedulerSupplier,
+            @Nullable Logger logger
+    ) {
+        return new BossBarServiceImpl(plugin, schedulerSupplier, logger);
     }
 
     @Override

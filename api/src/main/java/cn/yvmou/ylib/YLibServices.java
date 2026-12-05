@@ -1,5 +1,6 @@
 package cn.yvmou.ylib;
 
+import cn.yvmou.ylib.bossbar.BossBarService;
 import cn.yvmou.ylib.command.CommandManager;
 import cn.yvmou.ylib.config.ConfigurationManager;
 import cn.yvmou.ylib.database.Database;
@@ -56,9 +57,21 @@ public interface YLibServices {
             @NotNull CommandManager commandManager,
             @NotNull Supplier<UniversalScheduler> schedulerSupplier,
             @NotNull Supplier<RespawnService> respawnServiceSupplier,
+            @NotNull Supplier<BossBarService> bossBarServiceSupplier,
             boolean defaultEnabled
     ) {
         throw new UnsupportedOperationException("This YLibServices provider does not implement createModuleManager");
+    }
+
+    /**
+     * 创建跨平台 BossBar 服务（Canvas / Folia / Paper 原生 Adventure，Spigot 自动降级 Bukkit BossBar）。
+     */
+    default BossBarService createBossBarService(
+            @NotNull Plugin plugin,
+            @NotNull Supplier<UniversalScheduler> schedulerSupplier,
+            @Nullable Logger logger
+    ) {
+        throw new UnsupportedOperationException("This YLibServices provider does not implement createBossBarService");
     }
 
     /**

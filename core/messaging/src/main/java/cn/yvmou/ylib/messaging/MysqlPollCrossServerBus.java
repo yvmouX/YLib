@@ -179,7 +179,7 @@ final class MysqlPollCrossServerBus extends AbstractCrossServerBus {
     private void ensureTable() throws SQLException {
         database.execute(conn -> {
             try (Statement st = conn.createStatement()) {
-                if (database.isMysql()) {
+                if (database.isMysqlCompatible()) {
                     st.execute("CREATE TABLE IF NOT EXISTS " + tableName + " ("
                             + "id BIGINT AUTO_INCREMENT PRIMARY KEY, "
                             + "channel VARCHAR(128) NOT NULL, "

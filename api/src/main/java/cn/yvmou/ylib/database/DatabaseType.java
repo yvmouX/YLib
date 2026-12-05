@@ -10,7 +10,15 @@ import java.util.Locale;
  */
 public enum DatabaseType {
     SQLITE,
-    MYSQL;
+    MYSQL,
+    MARIADB;
+
+    /**
+     * 是否使用 MySQL 兼容方言（{@link #MYSQL} 与 {@link #MARIADB} 均返回 {@code true}）。
+     */
+    public boolean isMysqlCompatible() {
+        return this == MYSQL || this == MARIADB;
+    }
 
     @NotNull
     public static DatabaseType parse(@Nullable String raw, @NotNull DatabaseType fallback) {
@@ -18,8 +26,11 @@ public enum DatabaseType {
             return fallback;
         }
         String norm = raw.trim().toUpperCase(Locale.ROOT);
-        if ("MYSQL".equals(norm) || "MARIADB".equals(norm)) {
+        if ("MYSQL".equals(norm)) {
             return MYSQL;
+        }
+        if ("MARIADB".equals(norm) || "MARIA".equals(norm)) {
+            return MARIADB;
         }
         if ("SQLITE".equals(norm)) {
             return SQLITE;

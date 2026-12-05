@@ -1,5 +1,6 @@
 package cn.yvmou.ylib;
 
+import cn.yvmou.ylib.bossbar.BossBarService;
 import cn.yvmou.ylib.command.CommandManager;
 import cn.yvmou.ylib.config.ConfigurationManager;
 import cn.yvmou.ylib.database.Database;
@@ -86,6 +87,12 @@ public class YLib {
     public static void shutdown() {
         YLib current = instance;
         instance = null;
+        if (current != null && current.bossBarService != null) {
+            try {
+                current.bossBarService.shutdown();
+            } catch (Throwable ignored) {
+            }
+        }
         if (current != null && current.respawnService != null) {
             try {
                 current.respawnService.unregisterAll();
@@ -107,6 +114,7 @@ public class YLib {
     private volatile ModuleManager moduleManager;
     private volatile CrossServerBus crossServerBus;
     private volatile RespawnService respawnService;
+    private volatile BossBarService bossBarService;
     private YLibServices services;
 
     private YLib(@NotNull JavaPlugin plugin, @Nullable UniversalScheduler schedulerOverride) throws YLibException {
@@ -277,7 +285,7 @@ public class YLib {
     @NotNull
     public ModuleManager createModuleManager(boolean defaultEnabled) {
         ModuleManager manager = services.createModuleManager(
-                plugin, logger, commandManager, this::getScheduler, this::getRespawnService, defaultEnabled);
+                plugin, logger, commandManager, this::getScheduler, this::getRespawnService, this::getBossBarService, defaultEnabled);
         if (moduleManager == null) {
             moduleManager = manager;
         }
@@ -348,6 +356,26 @@ public class YLib {
                 if (service == null) {
                     service = services.createRespawnService(plugin, serverType, this::getScheduler, logger);
                     respawnService = service;
+                }
+            }
+        }
+        return service;
+    }
+
+    // ========= 跨平台 BossBar 服务 =========
+
+    /**
+     * 获取跨平台按玩家 + 键名管理的 BossBar 服务（Canvas / Folia / Paper / Spigot），按需懒初始化并缓存。
+     */
+    @NotNull
+    public BossBarService getBossBarService() {
+        BossBarService service = bossBarService;
+        if (service == null) {
+            synchronized (this) {
+                service = bossBarService;
+                if (service == null) {
+                    service = services.createBossBarService(plugin, this::getScheduler, logger);
+                    bossBarService = service;
                 }
             }
         }

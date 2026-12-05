@@ -118,7 +118,7 @@ public final class SchemaMigration {
         steps.put(version, new Step(version, description, new InternalAction() {
             @Override
             public void apply(@NotNull Connection conn, @NotNull Database db) throws SQLException {
-                List<String> list = db.isMysql() ? mysqlCopy : sqliteCopy;
+                List<String> list = db.isMysqlCompatible() ? mysqlCopy : sqliteCopy;
                 String prefix = db.getTablePrefix();
                 try (Statement st = conn.createStatement()) {
                     for (String sql : list) {
@@ -181,7 +181,7 @@ public final class SchemaMigration {
         Set<Integer> applied = loadAppliedVersions(database, table);
         int appliedCount = 0;
 
-        final String insertSql = database.isMysql()
+        final String insertSql = database.isMysqlCompatible()
                 ? "INSERT IGNORE INTO " + table + " (namespace, version, description, applied_at) VALUES (?, ?, ?, ?)"
                 : "INSERT OR IGNORE INTO " + table + " (namespace, version, description, applied_at) VALUES (?, ?, ?, ?)";
 
@@ -214,7 +214,7 @@ public final class SchemaMigration {
     private void ensureVersionTable(@NotNull final Database database, @NotNull final String table) throws SQLException {
         database.execute(conn -> {
             try (Statement st = conn.createStatement()) {
-                if (database.isMysql()) {
+                if (database.isMysqlCompatible()) {
                     st.execute("CREATE TABLE IF NOT EXISTS " + table + " ("
                             + "namespace VARCHAR(64) NOT NULL, "
                             + "version INT NOT NULL, "

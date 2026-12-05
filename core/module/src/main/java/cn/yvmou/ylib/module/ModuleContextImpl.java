@@ -1,5 +1,8 @@
 package cn.yvmou.ylib.module;
 
+import cn.yvmou.ylib.bossbar.BossBarColor;
+import cn.yvmou.ylib.bossbar.BossBarOverlay;
+import cn.yvmou.ylib.bossbar.BossBarService;
 import cn.yvmou.ylib.command.CommandManager;
 import cn.yvmou.ylib.command.annotation.Command;
 import cn.yvmou.ylib.command.tree.CommandNode;
@@ -11,6 +14,7 @@ import cn.yvmou.ylib.scheduler.UniversalScheduler;
 import cn.yvmou.ylib.scheduler.UniversalTask;
 import org.bukkit.Location;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.Player;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
@@ -44,11 +48,13 @@ final class ModuleContextImpl implements ModuleContext {
     private final CommandManager commandManager;
     private final Supplier<UniversalScheduler> schedulerSupplier;
     private final Supplier<RespawnService> respawnServiceSupplier;
+    private final Supplier<BossBarService> bossBarServiceSupplier;
 
     private final Object lock = new Object();
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final Set<Listener> listeners = new LinkedHashSet<Listener>();
     private final Set<String> commands = new LinkedHashSet<String>();
+    private final Set<String> bossBarKeys = new LinkedHashSet<String>();
     private final Set<UniversalTask> tasks = Collections.newSetFromMap(new ConcurrentHashMap<UniversalTask, Boolean>());
     private final List<Runnable> cleanups = new ArrayList<Runnable>();
 
@@ -58,7 +64,8 @@ final class ModuleContextImpl implements ModuleContext {
             @NotNull Logger logger,
             @NotNull CommandManager commandManager,
             @NotNull Supplier<UniversalScheduler> schedulerSupplier,
-            @NotNull Supplier<RespawnService> respawnServiceSupplier
+            @NotNull Supplier<RespawnService> respawnServiceSupplier,
+            @NotNull Supplier<BossBarService> bossBarServiceSupplier
     ) {
         this.moduleId = moduleId;
         this.plugin = plugin;
@@ -66,6 +73,7 @@ final class ModuleContextImpl implements ModuleContext {
         this.commandManager = commandManager;
         this.schedulerSupplier = schedulerSupplier;
         this.respawnServiceSupplier = respawnServiceSupplier;
+        this.bossBarServiceSupplier = bossBarServiceSupplier;
     }
 
     @Override
@@ -106,6 +114,78 @@ final class ModuleContextImpl implements ModuleContext {
             throw new IllegalStateException("RespawnService is not available for module '" + moduleId + "'");
         }
         return service;
+    }
+
+    @Override
+    @NotNull
+    public BossBarService getBossBarService() {
+        BossBarService service = bossBarServiceSupplier.get();
+        if (service == null) {
+            throw new IllegalStateException("BossBarService is not available for module '" + moduleId + "'");
+        }
+        return service;
+    }
+
+    @Override
+    public void trackBossBarKey(@NotNull String key) {
+        if (key == null || key.trim().isEmpty()) {
+            throw new IllegalArgumentException("BossBar key must not be blank");
+        }
+        String normalized = key.trim();
+        ensureOpen();
+        synchronized (lock) {
+            if (closed.get()) {
+                throw new IllegalStateException("Module '" + moduleId + "' context is closed");
+            }
+            bossBarKeys.add(normalized);
+        }
+    }
+
+    @Override
+    public void showBossBar(
+            @NotNull Player player,
+            @NotNull String key,
+            @NotNull String title,
+            float progress,
+            @NotNull BossBarColor color,
+            @NotNull BossBarOverlay overlay
+    ) {
+        trackBossBarKey(key);
+        getBossBarService().show(player, key, title, progress, color, overlay);
+    }
+
+    @Override
+    public boolean updateBossBar(
+            @NotNull Player player,
+            @NotNull String key,
+            @NotNull String title,
+            float progress,
+            @NotNull BossBarColor color,
+            @NotNull BossBarOverlay overlay
+    ) {
+        ensureOpen();
+        return getBossBarService().update(player, key, title, progress, color, overlay);
+    }
+
+    @Override
+    public boolean updateBossBar(
+            @NotNull Player player,
+            @NotNull String key,
+            @NotNull String title,
+            float progress
+    ) {
+        ensureOpen();
+        return getBossBarService().update(player, key, title, progress);
+    }
+
+    @Override
+    public void hideBossBar(@NotNull Player player, @NotNull String key) {
+        getBossBarService().hide(player, key);
+    }
+
+    @Override
+    public void hideBossBarKeyAll(@NotNull String key) {
+        getBossBarService().hideKeyAll(key);
     }
 
     @Override
@@ -434,6 +514,7 @@ final class ModuleContextImpl implements ModuleContext {
         List<Runnable> cleanupSnapshot;
         List<Listener> listenerSnapshot;
         List<String> commandSnapshot;
+        List<String> bossBarKeySnapshot;
         synchronized (lock) {
             cleanupSnapshot = new ArrayList<Runnable>(cleanups);
             cleanups.clear();
@@ -441,6 +522,8 @@ final class ModuleContextImpl implements ModuleContext {
             listeners.clear();
             commandSnapshot = new ArrayList<String>(commands);
             commands.clear();
+            bossBarKeySnapshot = new ArrayList<String>(bossBarKeys);
+            bossBarKeys.clear();
         }
 
         // 1. 逆序执行自定义清理（如 PAPI 占位符、跨服订阅、外部资源）
@@ -448,7 +531,27 @@ final class ModuleContextImpl implements ModuleContext {
             runQuietly(cleanupSnapshot.get(i), "cleanup");
         }
 
-        // 2. 取消全部托管调度任务
+        // 2. 自动隐藏本模块托管的全部 BossBar 键
+        if (!bossBarKeySnapshot.isEmpty()) {
+            try {
+                BossBarService bossBarService = bossBarServiceSupplier.get();
+                if (bossBarService != null) {
+                    for (String barKey : bossBarKeySnapshot) {
+                        try {
+                            bossBarService.hideKeyAll(barKey);
+                        } catch (Throwable ex) {
+                            logger.warn("Module '{}' failed to hide BossBar key '{}': {}",
+                                    moduleId, barKey, ex.getMessage());
+                        }
+                    }
+                }
+            } catch (Throwable ex) {
+                logger.warn("Module '{}' failed to acquire BossBarService during cleanup: {}",
+                        moduleId, ex.getMessage());
+            }
+        }
+
+        // 3. 取消全部托管调度任务
         List<UniversalTask> taskSnapshot = new ArrayList<UniversalTask>(tasks);
         tasks.clear();
         for (UniversalTask task : taskSnapshot) {

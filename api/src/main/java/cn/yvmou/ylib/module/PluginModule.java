@@ -3,7 +3,9 @@ package cn.yvmou.ylib.module;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Collections;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * 轻量插件功能模块抽象基类。
@@ -57,6 +59,17 @@ public abstract class PluginModule {
     @NotNull
     public String getDescription() {
         return "";
+    }
+
+    /**
+     * 声明本模块依赖的其他模块 ID 集合（大小写不敏感，默认无依赖）。
+     * <p>
+     * {@link ModuleManager} 会据此进行拓扑排序启用、逆拓扑顺序停用，并在依赖缺失或存在循环依赖时报告明确错误。
+     * </p>
+     */
+    @NotNull
+    public Set<String> dependencies() {
+        return Collections.emptySet();
     }
 
     /**
