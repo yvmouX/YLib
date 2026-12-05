@@ -174,9 +174,12 @@ public final class CommandHelp {
      * 自动扫描（{@code entriesFrom}）会取 {@code @Command(name)} 作为默认值，
      * 但那通常是全名（如 {@code playertaskx}）；设置了别名时用本方法换成短名，
      * 玩家看到和点到的都是短命令。
+     * <p>
+     * 会自动规范化误传的前导斜杠或末尾 {@code " help"}（如 {@code "/pq help"} -&gt; {@code "pq"}），
+     * 避免拼接出 {@code //pq help help 2} 这类非法翻页命令。
      */
     public CommandHelp commandLabel(@NotNull String commandLabel) {
-        this.commandLabel = commandLabel;
+        this.commandLabel = normalizeCommandLabel(commandLabel);
         return this;
     }
 
@@ -226,7 +229,7 @@ public final class CommandHelp {
         }
         if (commandLabel == null) {
             // 页脚提示要用真实命令名（如 "ptx help 2"），而不是写死的 "help"
-            commandLabel = HelpProvider.commandName(commandClass);
+            commandLabel = normalizeCommandLabel(HelpProvider.commandName(commandClass));
         }
         return this;
     }
@@ -350,12 +353,43 @@ public final class CommandHelp {
     /** 一个翻页按钮：点击执行翻页命令，悬停显示目标页码。 */
     private TextComponent pageButton(int targetPage, String text, String hover) {
         TextComponent component = new TextComponent(color(text));
-        // commandLabel 是 @Command(name) 或 commandLabel(...) 的裸名，执行命令要带前导斜杠
-        component.setClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND,
-                "/" + (commandLabel == null ? "help" : commandLabel) + " help " + targetPage));
+        component.setClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, pageCommand(targetPage)));
         component.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT,
                 new BaseComponent[]{new TextComponent(color("&7" + hover))}));
         return component;
+    }
+
+    /** 构造指向指定页码的可执行翻页命令（带单一前导斜杠，绝不重复拼接 help）。 */
+    @NotNull
+    String pageCommand(int targetPage) {
+        if (commandLabel == null) {
+            return "/help " + targetPage;
+        }
+        return "/" + commandLabel + " help " + targetPage;
+    }
+
+    @Nullable
+    private static String normalizeCommandLabel(@Nullable String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        while (trimmed.startsWith("/")) {
+            trimmed = trimmed.substring(1).trim();
+        }
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        trimmed = trimmed.replaceAll("\\s+", " ");
+        String lower = trimmed.toLowerCase(java.util.Locale.ROOT);
+        while (lower.endsWith(" help")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 5).trim();
+            lower = trimmed.toLowerCase(java.util.Locale.ROOT);
+        }
+        if (trimmed.isEmpty() || "help".equals(lower)) {
+            return null;
+        }
+        return trimmed;
     }
 
     /** 当前页码夹到有效范围后的值；正文与页脚共用，避免两处各算一遍。 */
@@ -389,9 +423,7 @@ public final class CommandHelp {
         StringBuilder builder = new StringBuilder("&8第 ").append(currentPage).append('/').append(totalPages).append(" 页");
         if (currentPage < totalPages) {
             builder.append(" · &f");
-            // commandLabel 是 @Command(name) 的裸名，提示里要带前导斜杠才是可复制的命令
-            builder.append(commandLabel == null ? "/help" : "/" + commandLabel + " help");
-            builder.append(' ').append(currentPage + 1);
+            builder.append(pageCommand(currentPage + 1));
             builder.append(" &8").append(footerHint);
         }
         return color(builder.toString());
