@@ -181,6 +181,32 @@ public class MessageServiceImpl implements MessageService {
     }
 
     @Override
+    public void sendTitleRaw(
+            @NotNull Player player,
+            @Nullable String title,
+            @Nullable String subtitle,
+            int fadeInTicks,
+            int stayTicks,
+            int fadeOutTicks
+    ) {
+        boolean hasTitle = title != null && !title.isEmpty();
+        boolean hasSubtitle = subtitle != null && !subtitle.isEmpty();
+        if (ADVENTURE_AVAILABLE) {
+            if (AdventureSupport.sendTitle(player, hasTitle ? title : null, hasSubtitle ? subtitle : null,
+                    fadeInTicks, stayTicks, fadeOutTicks)) {
+                return;
+            }
+            String legacyTitle = hasTitle ? AdventureSupport.renderTemplateLegacy(title) : "";
+            String legacySub = hasSubtitle ? AdventureSupport.renderTemplateLegacy(subtitle) : "";
+            player.sendTitle(legacyTitle, legacySub, fadeInTicks, stayTicks, fadeOutTicks);
+            return;
+        }
+        String legacyTitle = hasTitle ? colorize(title) : "";
+        String legacySub = hasSubtitle ? colorize(subtitle) : "";
+        player.sendTitle(legacyTitle, legacySub, fadeInTicks, stayTicks, fadeOutTicks);
+    }
+
+    @Override
     public void send(@NotNull CommandSender sender, @NotNull String key, @NotNull Object... args) {
         String lang = resolveLanguage(sender);
         if (ADVENTURE_AVAILABLE && AdventureSupport.supportsSendComponent(sender)) {

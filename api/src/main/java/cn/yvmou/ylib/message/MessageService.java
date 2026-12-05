@@ -124,6 +124,20 @@ public interface MessageService {
                    @NotNull Object... args);
 
     /**
+     * 向玩家发送自定义 Title 与 Subtitle 文本（时间单位均为 tick，支持 MiniMessage / {@code &} / {@code §}）。
+     * <p>
+     * {@code title} 或 {@code subtitle} 为 {@code null} 或空串时对应行留空；
+     * Paper / Folia / Canvas 环境下优先使用 Adventure {@code showTitle}，无 Adventure 时优雅降级为 Bukkit {@code sendTitle}。
+     * </p>
+     */
+    void sendTitleRaw(@NotNull Player player,
+                      @Nullable String title,
+                      @Nullable String subtitle,
+                      int fadeInTicks,
+                      int stayTicks,
+                      int fadeOutTicks);
+
+    /**
      * 向发送者发送带前缀的消息（未配置 prefixKey 时不加前缀）。
      * useClientLocale 开启时按玩家客户端语言解析。
      */

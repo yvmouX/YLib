@@ -131,6 +131,32 @@ class MessageServiceImplTest {
         );
     }
 
+    @Test
+    void sendTitleRawUsesNativeAdventureOnPaperAndDegradesOnSpigot() {
+        MessageServiceImpl service = createService("prefix: ''\n");
+
+        PaperLikePlayer paperPlayer = mock(PaperLikePlayer.class);
+        service.sendTitleRaw(paperPlayer, "<gold>成就达成</gold>", "&7冰炎双绝", 5, 30, 10);
+        verify(paperPlayer).showTitle(argThat(title ->
+                "成就达成".equals(PlainTextComponentSerializer.plainText().serialize(title.title()))
+                        && "冰炎双绝".equals(PlainTextComponentSerializer.plainText().serialize(title.subtitle()))
+                        && title.times() != null
+                        && Duration.ofMillis(250).equals(title.times().fadeIn())
+                        && Duration.ofMillis(1500).equals(title.times().stay())
+                        && Duration.ofMillis(500).equals(title.times().fadeOut())));
+
+        service.sendTitleRaw(paperPlayer, "<green>仅主标题", null, 5, 20, 5);
+        verify(paperPlayer, times(2)).showTitle(any(Title.class));
+
+        Player spigotPlayer = mock(Player.class);
+        service.sendTitleRaw(spigotPlayer, "&6成就达成", "<gray>冰炎双绝</gray>", 5, 30, 10);
+        verify(spigotPlayer).sendTitle(
+                argThat(t -> t.contains("成就达成")),
+                argThat(s -> s.contains("冰炎双绝")),
+                eq(5), eq(30), eq(10)
+        );
+    }
+
     private static ClickEvent findClickEvent(Component component) {
         if (component.clickEvent() != null) {
             return component.clickEvent();
