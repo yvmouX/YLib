@@ -100,18 +100,21 @@ public interface MessageService {
 
     /**
      * 向玩家发送 ActionBar（按客户端语言解析，保留富文本；无 Adventure 时自动降级为 Spigot ActionBar / legacy 文本）。
+     * 模板为空或仅含空白时静默跳过。
      */
     void sendActionBar(@NotNull Player player, @NotNull String key, @NotNull Object... args);
 
     /**
      * 向玩家发送自定义 ActionBar 文本（支持 MiniMessage / {@code &} / {@code §}，无 Adventure 时优雅降级）。
+     * 内容为空或仅含空白时静默跳过。
      */
     void sendActionBarRaw(@NotNull Player player, @NotNull String message);
 
     /**
      * 向玩家发送 Title 与 Subtitle（时间单位均为 tick）。
      * <p>
-     * {@code titleKey} 或 {@code subtitleKey} 为 {@code null} 或空串时对应行留空且不输出缺失键警告；
+     * {@code titleKey} 或 {@code subtitleKey} 为 {@code null}、空串，或对应模板为空/仅含空白时对应行留空且不输出缺失键警告；
+     * 若主副标题最终皆为空/仅含空白则直接静默跳过。
      * Paper / Folia / Canvas 环境下优先使用 Adventure {@code showTitle}，无 Adventure 时优雅降级为 Bukkit {@code sendTitle}。
      * </p>
      */
@@ -126,7 +129,7 @@ public interface MessageService {
     /**
      * 向玩家发送自定义 Title 与 Subtitle 文本（时间单位均为 tick，支持 MiniMessage / {@code &} / {@code §}）。
      * <p>
-     * {@code title} 或 {@code subtitle} 为 {@code null} 或空串时对应行留空；
+     * {@code title} 或 {@code subtitle} 为 {@code null} 或仅含空白时对应行留空；若两者皆为空/仅含空白则直接静默跳过。
      * Paper / Folia / Canvas 环境下优先使用 Adventure {@code showTitle}，无 Adventure 时优雅降级为 Bukkit {@code sendTitle}。
      * </p>
      */
@@ -139,7 +142,7 @@ public interface MessageService {
 
     /**
      * 向发送者发送带前缀的消息（未配置 prefixKey 时不加前缀）。
-     * useClientLocale 开启时按玩家客户端语言解析。
+     * useClientLocale 开启时按玩家客户端语言解析；若查到的模板为空或仅含空白则静默跳过（不发前缀、不发空行）。
      */
     void send(@NotNull CommandSender sender, @NotNull String key, @NotNull Object... args);
 
@@ -148,6 +151,7 @@ public interface MessageService {
      * <p>
      * 文本同样会走渲染（MiniMessage / {@code &} / {@code §} 均可），因此传入原始
      * 文本即可；已经渲染过的 {@code §} 色码再渲染一次也不会被破坏。
+     * 内容为空或仅含空白时静默跳过（不发前缀、不发空行）。
      */
     void sendRaw(@NotNull CommandSender sender, @NotNull String message);
 

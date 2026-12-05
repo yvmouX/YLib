@@ -124,21 +124,26 @@ public class MessageServiceImpl implements MessageService {
     @Override
     public void sendActionBar(@NotNull Player player, @NotNull String key, @NotNull Object... args) {
         String lang = resolveLanguage(player);
-        if (ADVENTURE_AVAILABLE) {
-            String rawTemplate = lookupRaw(lang, key);
-            if (rawTemplate != null) {
-                if (AdventureSupport.sendActionBar(player, rawTemplate, args)) {
-                    return;
-                }
-                sendLegacyActionBar(player, AdventureSupport.renderTemplateLegacy(rawTemplate, args));
+        String rawTemplate = lookupRaw(lang, key);
+        if (rawTemplate != null && isBlank(rawTemplate)) {
+            return;
+        }
+        if (ADVENTURE_AVAILABLE && rawTemplate != null) {
+            if (AdventureSupport.sendActionBar(player, rawTemplate, args)) {
                 return;
             }
+            sendLegacyActionBar(player, AdventureSupport.renderTemplateLegacy(rawTemplate, args));
+            return;
         }
-        sendLegacyActionBar(player, resolveMessage(lang, key, args));
+        String message = rawTemplate != null ? MessageFormatter.format(colorize(rawTemplate), args) : missingMessage(key);
+        sendLegacyActionBar(player, message);
     }
 
     @Override
     public void sendActionBarRaw(@NotNull Player player, @NotNull String message) {
+        if (isBlank(message)) {
+            return;
+        }
         if (ADVENTURE_AVAILABLE) {
             if (AdventureSupport.sendActionBar(player, message)) {
                 return;
@@ -160,12 +165,16 @@ public class MessageServiceImpl implements MessageService {
             @NotNull Object... args
     ) {
         String lang = resolveLanguage(player);
-        boolean hasTitle = titleKey != null && !titleKey.isEmpty();
-        boolean hasSubtitle = subtitleKey != null && !subtitleKey.isEmpty();
+        String titleRaw = isBlank(titleKey) ? null : resolveRawOrMissing(lang, titleKey);
+        String subRaw = isBlank(subtitleKey) ? null : resolveRawOrMissing(lang, subtitleKey);
+
+        boolean hasTitle = !isBlank(titleRaw);
+        boolean hasSubtitle = !isBlank(subRaw);
+        if (!hasTitle && !hasSubtitle) {
+            return;
+        }
 
         if (ADVENTURE_AVAILABLE) {
-            String titleRaw = hasTitle ? resolveRawOrMissing(lang, titleKey) : "";
-            String subRaw = hasSubtitle ? resolveRawOrMissing(lang, subtitleKey) : "";
             if (AdventureSupport.sendTitle(player, hasTitle ? titleRaw : null, hasSubtitle ? subRaw : null,
                     fadeInTicks, stayTicks, fadeOutTicks, args)) {
                 return;
@@ -175,8 +184,8 @@ public class MessageServiceImpl implements MessageService {
             player.sendTitle(legacyTitle, legacySub, fadeInTicks, stayTicks, fadeOutTicks);
             return;
         }
-        String legacyTitle = hasTitle ? resolveMessage(lang, titleKey, args) : "";
-        String legacySub = hasSubtitle ? resolveMessage(lang, subtitleKey, args) : "";
+        String legacyTitle = hasTitle ? MessageFormatter.format(colorize(titleRaw), args) : "";
+        String legacySub = hasSubtitle ? MessageFormatter.format(colorize(subRaw), args) : "";
         player.sendTitle(legacyTitle, legacySub, fadeInTicks, stayTicks, fadeOutTicks);
     }
 
@@ -189,8 +198,11 @@ public class MessageServiceImpl implements MessageService {
             int stayTicks,
             int fadeOutTicks
     ) {
-        boolean hasTitle = title != null && !title.isEmpty();
-        boolean hasSubtitle = subtitle != null && !subtitle.isEmpty();
+        boolean hasTitle = !isBlank(title);
+        boolean hasSubtitle = !isBlank(subtitle);
+        if (!hasTitle && !hasSubtitle) {
+            return;
+        }
         if (ADVENTURE_AVAILABLE) {
             if (AdventureSupport.sendTitle(player, hasTitle ? title : null, hasSubtitle ? subtitle : null,
                     fadeInTicks, stayTicks, fadeOutTicks)) {
@@ -209,20 +221,27 @@ public class MessageServiceImpl implements MessageService {
     @Override
     public void send(@NotNull CommandSender sender, @NotNull String key, @NotNull Object... args) {
         String lang = resolveLanguage(sender);
+        String bodyRaw = lookupRaw(lang, key);
+        if (bodyRaw != null && isBlank(bodyRaw)) {
+            return;
+        }
+        String resolvedRaw = bodyRaw != null ? bodyRaw : missingMessage(key);
         if (ADVENTURE_AVAILABLE && AdventureSupport.supportsSendComponent(sender)) {
-            String bodyRaw = resolveRawOrMissing(lang, key);
             String prefixRaw = settings.getPrefixKey() == null ? null : lookupRaw(lang, settings.getPrefixKey());
-            if (AdventureSupport.sendPrefixed(sender, prefixRaw, bodyRaw, args)) {
+            if (AdventureSupport.sendPrefixed(sender, prefixRaw, resolvedRaw, args)) {
                 return;
             }
         }
-        String message = resolveMessage(lang, key, args);
+        String message = bodyRaw != null ? MessageFormatter.format(colorize(bodyRaw), args) : resolvedRaw;
         String prefix = settings.getPrefixKey() == null ? "" : lookupOrEmpty(lang, settings.getPrefixKey());
         sender.sendMessage(prefix + message);
     }
 
     @Override
     public void sendRaw(@NotNull CommandSender sender, @NotNull String message) {
+        if (isBlank(message)) {
+            return;
+        }
         String lang = resolveLanguage(sender);
         if (ADVENTURE_AVAILABLE && AdventureSupport.supportsSendComponent(sender)) {
             String prefixRaw = settings.getPrefixKey() == null ? null : lookupRaw(lang, settings.getPrefixKey());
@@ -426,8 +445,7 @@ public class MessageServiceImpl implements MessageService {
     private String resolveMessage(@NotNull String lang, @NotNull String key, @NotNull Object... args) {
         String message = lookupRaw(lang, key);
         if (message == null) {
-            logger.warn("缺少语言键: {}", key);
-            return "Missing message: " + key;
+            return missingMessage(key);
         }
         return MessageFormatter.format(colorize(message), args);
     }
@@ -435,21 +453,26 @@ public class MessageServiceImpl implements MessageService {
     @NotNull
     private String resolveRawOrMissing(@NotNull String lang, @NotNull String key) {
         String message = lookupRaw(lang, key);
-        if (message == null) {
-            logger.warn("缺少语言键: {}", key);
-            return "Missing message: " + key;
-        }
-        return message;
+        return message != null ? message : missingMessage(key);
     }
 
     @NotNull
     private Component resolveComponent(@NotNull String lang, @NotNull String key, @NotNull Object... args) {
         String message = lookupRaw(lang, key);
         if (message == null) {
-            logger.warn("缺少语言键: {}", key);
-            return AdventureSupport.plain("Missing message: " + key);
+            return AdventureSupport.plain(missingMessage(key));
         }
         return AdventureSupport.parseTemplate(message, args);
+    }
+
+    @NotNull
+    private String missingMessage(@NotNull String key) {
+        logger.warn("缺少语言键: {}", key);
+        return "Missing message: " + key;
+    }
+
+    private static boolean isBlank(@Nullable String text) {
+        return text == null || text.trim().isEmpty();
     }
 
     @NotNull

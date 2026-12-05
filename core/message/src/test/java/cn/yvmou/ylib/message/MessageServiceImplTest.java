@@ -13,6 +13,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 
@@ -155,6 +156,109 @@ class MessageServiceImplTest {
                 argThat(s -> s.contains("冰炎双绝")),
                 eq(5), eq(30), eq(10)
         );
+    }
+
+    @Test
+    void blankTemplatesSilentlySkipSendActionBarAndTitle() {
+        MessageServiceImpl service = createService(
+                "prefix: '<aqua>[YEss] '\n"
+                        + "empty_msg: ''\n"
+                        + "spaces_msg: '   \t  '\n"
+                        + "normal_msg: '<green>你好 {0}'\n"
+                        + "empty_action: ''\n"
+                        + "spaces_action: '   '\n"
+                        + "empty_title: ''\n"
+                        + "spaces_sub: '  '\n"
+                        + "real_sub: '<gray>仅副标题'\n"
+        );
+
+        // --- Paper / Adventure 路径 ---
+        PaperLikePlayer paperPlayer = mock(PaperLikePlayer.class);
+        service.send(paperPlayer, "empty_msg", "Steve");
+        service.send(paperPlayer, "spaces_msg");
+        service.sendRaw(paperPlayer, "");
+        service.sendRaw(paperPlayer, "   ");
+        service.sendActionBar(paperPlayer, "empty_action");
+        service.sendActionBar(paperPlayer, "spaces_action");
+        service.sendActionBarRaw(paperPlayer, "");
+        service.sendActionBarRaw(paperPlayer, "   ");
+        service.sendTitle(paperPlayer, "empty_title", "spaces_sub", 5, 20, 5);
+        service.sendTitle(paperPlayer, null, "   ", 5, 20, 5);
+        service.sendTitleRaw(paperPlayer, "", "   ", 5, 20, 5);
+        service.sendTitleRaw(paperPlayer, null, null, 5, 20, 5);
+        verify(paperPlayer, never()).sendMessage(any(Component.class));
+        verify(paperPlayer, never()).sendMessage(anyString());
+        verify(paperPlayer, never()).sendActionBar(any(Component.class));
+        verify(paperPlayer, never()).showTitle(any(Title.class));
+        verify(paperPlayer, never()).sendTitle(anyString(), anyString(), anyInt(), anyInt(), anyInt());
+
+        // 仅其中一个标题非空时正常发送非空部分
+        service.sendTitle(paperPlayer, "empty_title", "real_sub", 5, 20, 5);
+        verify(paperPlayer, times(1)).showTitle(argThat(title ->
+                "".equals(PlainTextComponentSerializer.plainText().serialize(title.title()))
+                        && "仅副标题".equals(PlainTextComponentSerializer.plainText().serialize(title.subtitle()))));
+
+        service.sendTitleRaw(paperPlayer, "   ", "<gold>副标题文本", 5, 20, 5);
+        verify(paperPlayer, times(2)).showTitle(any(Title.class));
+
+        // 正常消息仍带前缀发送
+        service.send(paperPlayer, "normal_msg", "Steve");
+        verify(paperPlayer, times(1)).sendMessage(argThat((Component c) ->
+                "[YEss] 你好 Steve".equals(PlainTextComponentSerializer.plainText().serialize(c))));
+
+        // --- Spigot 降级路径 ---
+        CommandSender spigotSender = mock(CommandSender.class);
+        service.send(spigotSender, "empty_msg");
+        service.send(spigotSender, "spaces_msg");
+        service.sendRaw(spigotSender, "");
+        service.sendRaw(spigotSender, "  ");
+        verify(spigotSender, never()).sendMessage(anyString());
+
+        Player spigotPlayer = mock(Player.class);
+        service.sendActionBar(spigotPlayer, "empty_action");
+        service.sendActionBar(spigotPlayer, "spaces_action");
+        service.sendActionBarRaw(spigotPlayer, "");
+        service.sendActionBarRaw(spigotPlayer, "  ");
+        service.sendTitle(spigotPlayer, "empty_title", "spaces_sub", 5, 20, 5);
+        service.sendTitleRaw(spigotPlayer, "", "  ", 5, 20, 5);
+        verify(spigotPlayer, never()).sendMessage(anyString());
+        verify(spigotPlayer, never()).sendTitle(anyString(), anyString(), anyInt(), anyInt(), anyInt());
+
+        service.sendTitle(spigotPlayer, "empty_title", "real_sub", 5, 20, 5);
+        verify(spigotPlayer, times(1)).sendTitle(eq(""), argThat(s -> s.contains("仅副标题")), eq(5), eq(20), eq(5));
+    }
+
+    @Test
+    void explicitEmptyStringInUserFileIsPreservedAcrossLoadAndReload() throws Exception {
+        Path langDir = tempDir.resolve("lang");
+        Files.createDirectories(langDir);
+        Path userFile = langDir.resolve("messages_zh_CN.yml");
+        Files.write(userFile, ("prefix: '<aqua>[YEss] '\n" + "greeting: ''\n").getBytes(StandardCharsets.UTF_8));
+
+        String jarDefaults = "prefix: '<aqua>[YEss] '\n"
+                + "greeting: '<green>默认欢迎 {0}'\n"
+                + "added_key: '<yellow>新增补键'\n";
+
+        MessageServiceImpl service = createService(jarDefaults);
+
+        assertEquals("", service.raw("greeting"));
+        assertTrue(service.raw("added_key").contains("新增补键"));
+
+        PaperLikePlayer player = mock(PaperLikePlayer.class);
+        service.send(player, "greeting", "Steve");
+        verify(player, never()).sendMessage(any(Component.class));
+        verify(player, never()).sendMessage(anyString());
+
+        // 重载后依然保持用户显式设置的空串，不会被默认文案覆盖
+        service.reload();
+        assertEquals("", service.raw("greeting"));
+        service.send(player, "greeting", "Steve");
+        verify(player, never()).sendMessage(any(Component.class));
+        verify(player, never()).sendMessage(anyString());
+
+        String saved = new String(Files.readAllBytes(userFile), StandardCharsets.UTF_8);
+        assertTrue(saved.contains("added_key"), "missing default key should still be filled");
+        assertFalse(saved.contains("默认欢迎"), "explicit empty value must not be overwritten by default");
     }
 
     private static ClickEvent findClickEvent(Component component) {
