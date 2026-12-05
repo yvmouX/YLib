@@ -412,7 +412,7 @@ final class ModuleContextImpl implements ModuleContext {
             try {
                 commandManager.unregisterCommand(command);
             } catch (Throwable ex) {
-                logger.warn("Module '{}' failed to unregister command '{}': {}",
+                logger.error(ex, "Module '{}' failed to unregister command '{}': {}",
                         moduleId, command, ex.getMessage());
             }
         }

@@ -17,6 +17,7 @@ public class WrappedCommand extends Command {
     private final CommandNode rootNode;
     private final CommandDispatcher dispatcher;
     private final Logger logger;
+    private volatile boolean active = true;
 
     public WrappedCommand(@NotNull String name, CommandNode rootNode, CommandDispatcher dispatcher, Logger logger) {
         super(name);
@@ -25,8 +26,24 @@ public class WrappedCommand extends Command {
         this.logger = logger;
     }
 
+    public boolean isActive() {
+        return active;
+    }
+
+    public void markUnregistered() {
+        this.active = false;
+    }
+
+    @Override
+    public boolean testPermissionSilent(@NotNull CommandSender target) {
+        return active && super.testPermissionSilent(target);
+    }
+
     @Override
     public boolean execute(@NotNull CommandSender sender, @NotNull String commandLabel, @NotNull String[] args) {
+        if (!active) {
+            return false;
+        }
         try {
             dispatcher.execute(rootNode, sender, args, commandLabel);
             return true;
@@ -39,13 +56,16 @@ public class WrappedCommand extends Command {
             logger.error(e, "Error executing command: {}", e.getMessage());
             Notices.error(sender, "命令执行期间发生内部错误: "
                     + e.getClass().getSimpleName() + " - " + e.getMessage());
-            return true; 
+            return true;
         }
     }
 
     @NotNull
     @Override
     public List<String> tabComplete(@NotNull CommandSender sender, @NotNull String alias, @NotNull String[] args) throws IllegalArgumentException {
+        if (!active) {
+            return Collections.emptyList();
+        }
         try {
             return dispatcher.tabComplete(rootNode, sender, args);
         } catch (Exception e) {

@@ -7,19 +7,45 @@ import cn.yvmou.ylib.command.annotation.Optional;
 import cn.yvmou.ylib.command.annotation.SubCommand;
 import cn.yvmou.ylib.command.args.Argument;
 import cn.yvmou.ylib.command.tree.CommandNode;
+import cn.yvmou.ylib.command.wrapped.WrappedCommand;
 import cn.yvmou.ylib.logger.Logger;
+import cn.yvmou.ylib.scheduler.UniversalScheduler;
+import cn.yvmou.ylib.scheduler.UniversalTask;
+import org.bukkit.Location;
 import org.bukkit.Server;
+import org.bukkit.World;
 import org.bukkit.command.CommandSender;
+import org.bukkit.command.PluginIdentifiableCommand;
 import org.bukkit.command.SimpleCommandMap;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.Player;
+import org.bukkit.permissions.Permission;
 import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.PluginManager;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.InOrder;
 
+import java.io.File;
+import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.AbstractMap;
+import java.util.AbstractSet;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -237,5 +263,716 @@ class CommandEnhancementsTest {
         List<String> viaShortAlias = dispatcher.tabComplete(root, sender, new String[]{"m", "l"});
         assertTrue(viaShortAlias.contains("list"));
         assertTrue(viaShortAlias.contains("ls"));
+    }
+
+    // ==================== Paper/Canvas BukkitBrigForwardingMap + Folia + Spigot Brigadier 回归测试 ====================
+
+    /** 模拟 Paper 1.20.6+/Canvas 的 BukkitCommandNode。 */
+    static final class FakeBukkitCommandNode {
+        private final String name;
+        private final org.bukkit.command.Command bukkitCommand;
+        private final FakeBrigCommand brigCommand;
+
+        FakeBukkitCommandNode(String name, org.bukkit.command.Command bukkitCommand) {
+            this.name = name;
+            this.bukkitCommand = bukkitCommand;
+            this.brigCommand = new FakeBrigCommand(bukkitCommand);
+        }
+
+        public String getName() {
+            return name;
+        }
+
+        public org.bukkit.command.Command getBukkitCommand() {
+            return bukkitCommand;
+        }
+
+        public FakeBrigCommand getCommand() {
+            return brigCommand;
+        }
+    }
+
+    /** 模拟 BukkitBrigCommand / Spigot BukkitCommandWrapper（内部持有 command 字段）。 */
+    static final class FakeBrigCommand {
+        @SuppressWarnings("unused")
+        private final org.bukkit.command.Command command;
+
+        FakeBrigCommand(org.bukkit.command.Command command) {
+            this.command = command;
+        }
+    }
+
+    /** 模拟原生 Brigadier RootCommandNode（仅含 children/literals/arguments，无 removeCommand 方法）。 */
+    static class FakeVanillaBrigadierRootNode {
+        final Map<String, Object> children = new LinkedHashMap<String, Object>();
+        final Map<String, Object> literals = new LinkedHashMap<String, Object>();
+        final Map<String, Object> arguments = new LinkedHashMap<String, Object>();
+
+        public Object getChild(String name) {
+            return children.get(name);
+        }
+
+        void addLiteral(String name, Object node) {
+            children.put(name, node);
+            literals.put(name, node);
+        }
+    }
+
+    /** 模拟 Paper/Canvas 修补后的 RootCommandNode（提供 removeCommand(String)）。 */
+    static final class FakePaperBrigadierRootNode extends FakeVanillaBrigadierRootNode {
+        public void removeCommand(String name) {
+            children.remove(name);
+            literals.remove(name);
+            arguments.remove(name);
+        }
+    }
+
+    static final class FakeBrigadierDispatcher {
+        private final Object root;
+
+        FakeBrigadierDispatcher(Object root) {
+            this.root = root;
+        }
+
+        public Object getRoot() {
+            return root;
+        }
+    }
+
+    /** 模拟 Paper ApiMirrorRootNode（转发 getChild / removeCommand 到底层 NMS dispatcher）。 */
+    static final class FakeApiMirrorRootNode {
+        private final FakeBrigadierDispatcher nmsDispatcher;
+
+        FakeApiMirrorRootNode(FakeBrigadierDispatcher nmsDispatcher) {
+            this.nmsDispatcher = nmsDispatcher;
+        }
+
+        public FakeBrigadierDispatcher getDispatcher() {
+            return nmsDispatcher;
+        }
+
+        public Object getChild(String name) {
+            return ((FakePaperBrigadierRootNode) nmsDispatcher.getRoot()).getChild(name);
+        }
+
+        public void removeCommand(String name) {
+            ((FakePaperBrigadierRootNode) nmsDispatcher.getRoot()).removeCommand(name);
+        }
+    }
+
+    /**
+     * 高度还原 Paper 1.20.6+/1.21+/Canvas 26.x 的 {@code BukkitBrigForwardingMap}：
+     * <ul>
+     *   <li>{@code entrySet().iterator()} 返回 {@code Stream#iterator()}，调用 {@code it.remove()} 恒抛 {@link UnsupportedOperationException}；</li>
+     *   <li>{@code put}/{@code remove}/{@code get} 直接转发至 {@code ApiMirrorRootNode -> NMS RootCommandNode}。</li>
+     * </ul>
+     */
+    static final class FakeBukkitBrigForwardingMap extends HashMap<String, org.bukkit.command.Command> {
+        private final FakePaperBrigadierRootNode nmsRoot = new FakePaperBrigadierRootNode();
+        private final FakeBrigadierDispatcher nmsDispatcher = new FakeBrigadierDispatcher(nmsRoot);
+        private final FakeApiMirrorRootNode mirrorRoot = new FakeApiMirrorRootNode(nmsDispatcher);
+        private final FakeBrigadierDispatcher apiDispatcher = new FakeBrigadierDispatcher(mirrorRoot);
+
+        public FakeBrigadierDispatcher getDispatcher() {
+            return apiDispatcher;
+        }
+
+        FakePaperBrigadierRootNode nmsRoot() {
+            return nmsRoot;
+        }
+
+        @Override
+        public org.bukkit.command.Command get(Object key) {
+            if (!(key instanceof String)) {
+                return null;
+            }
+            Object node = mirrorRoot.getChild((String) key);
+            return node instanceof FakeBukkitCommandNode ? ((FakeBukkitCommandNode) node).getBukkitCommand() : null;
+        }
+
+        @Override
+        public boolean containsKey(Object key) {
+            return get(key) != null;
+        }
+
+        @Override
+        public org.bukkit.command.Command put(String key, org.bukkit.command.Command value) {
+            org.bukkit.command.Command old = get(key);
+            mirrorRoot.removeCommand(key);
+            nmsRoot.addLiteral(key, new FakeBukkitCommandNode(key, value));
+            return old;
+        }
+
+        @Override
+        public org.bukkit.command.Command remove(Object key) {
+            if (!(key instanceof String)) {
+                return null;
+            }
+            org.bukkit.command.Command old = get(key);
+            if (old != null) {
+                mirrorRoot.removeCommand((String) key);
+            }
+            return old;
+        }
+
+        @Override
+        public int size() {
+            return nmsRoot.children.size();
+        }
+
+        @Override
+        public Set<Map.Entry<String, org.bukkit.command.Command>> entrySet() {
+            return new AbstractSet<Map.Entry<String, org.bukkit.command.Command>>() {
+                @Override
+                public Iterator<Map.Entry<String, org.bukkit.command.Command>> iterator() {
+                    // 精确复刻 BukkitBrigForwardingMap$EntrySet#iterator(): entryStream().iterator()，
+                    // 该迭代器不支持 remove()，调用即抛 UnsupportedOperationException("remove")
+                    return nmsRoot.children.entrySet().stream()
+                            .map(e -> (Map.Entry<String, org.bukkit.command.Command>) new AbstractMap.SimpleEntry<String, org.bukkit.command.Command>(
+                                    e.getKey(),
+                                    ((FakeBukkitCommandNode) e.getValue()).getBukkitCommand()
+                            ))
+                            .iterator();
+                }
+
+                @Override
+                public int size() {
+                    return nmsRoot.children.size();
+                }
+            };
+        }
+    }
+
+    /** 模拟 Paper/Canvas CraftCommandMap（backing knownCommands 为 BukkitBrigForwardingMap）。 */
+    static final class FakePaperCommandMap extends SimpleCommandMap {
+        private final FakeBukkitBrigForwardingMap forwardingMap;
+
+        FakePaperCommandMap(Server server, FakeBukkitBrigForwardingMap forwardingMap) {
+            super(server);
+            this.forwardingMap = forwardingMap;
+            try {
+                Field field = SimpleCommandMap.class.getDeclaredField("knownCommands");
+                field.setAccessible(true);
+                field.set(this, forwardingMap);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        public Map<String, org.bukkit.command.Command> getKnownCommands() {
+            return forwardingMap;
+        }
+    }
+
+    /** 模拟 Spigot CraftServer（暴露 getServer().getCommands().getDispatcher() 与 syncCommands()）。 */
+    interface FakeCraftServer extends Server {
+        FakeMinecraftServer getServer();
+
+        void syncCommands();
+    }
+
+    static final class FakeMinecraftServer {
+        private final FakeNmsCommands commands;
+
+        FakeMinecraftServer(FakeNmsCommands commands) {
+            this.commands = commands;
+        }
+
+        public FakeNmsCommands getCommands() {
+            return commands;
+        }
+    }
+
+    static final class FakeNmsCommands {
+        private final FakeBrigadierDispatcher dispatcher;
+
+        FakeNmsCommands(FakeBrigadierDispatcher dispatcher) {
+            this.dispatcher = dispatcher;
+        }
+
+        public FakeBrigadierDispatcher getDispatcher() {
+            return dispatcher;
+        }
+    }
+
+    /** 捕获 Folia/Canvas 全局调度与逐实体调度的测试调度器。 */
+    static final class RecordingFoliaScheduler implements UniversalScheduler {
+        boolean globalTickThread = false;
+        final List<Runnable> globalTasks = new ArrayList<Runnable>();
+        final Map<Entity, List<Runnable>> entityTasks = new LinkedHashMap<Entity, List<Runnable>>();
+
+        void drainAll() {
+            globalTickThread = true;
+            try {
+                while (!globalTasks.isEmpty()) {
+                    List<Runnable> batch = new ArrayList<Runnable>(globalTasks);
+                    globalTasks.clear();
+                    for (Runnable task : batch) {
+                        task.run();
+                    }
+                }
+            } finally {
+                globalTickThread = false;
+            }
+            for (List<Runnable> tasks : new ArrayList<List<Runnable>>(entityTasks.values())) {
+                List<Runnable> copy = new ArrayList<Runnable>(tasks);
+                tasks.clear();
+                for (Runnable task : copy) {
+                    task.run();
+                }
+            }
+        }
+
+        @Override
+        public boolean isFolia() {
+            return true;
+        }
+
+        @Override
+        public boolean isGlobalTickThread() {
+            return globalTickThread;
+        }
+
+        @Override
+        public boolean isOwnedByCurrentRegion(Location location) {
+            return false;
+        }
+
+        @Override
+        public boolean isOwnedByCurrentRegion(World world, int chunkX, int chunkZ) {
+            return false;
+        }
+
+        @Override
+        public UniversalTask runTask(Runnable runnable) {
+            globalTasks.add(runnable);
+            return mock(UniversalTask.class);
+        }
+
+        @Override
+        public UniversalTask runTask(Plugin plugin, Runnable runnable) {
+            globalTasks.add(runnable);
+            return mock(UniversalTask.class);
+        }
+
+        @Override
+        public UniversalTask runTask(Location location, Runnable runnable) {
+            return mock(UniversalTask.class);
+        }
+
+        @Override
+        public UniversalTask runTask(Plugin plugin, Location location, Runnable runnable) {
+            return mock(UniversalTask.class);
+        }
+
+        @Override
+        public UniversalTask runTask(Entity entity, Runnable runnable) {
+            return runTask(null, entity, runnable);
+        }
+
+        @Override
+        public UniversalTask runTask(Plugin plugin, Entity entity, Runnable runnable) {
+            List<Runnable> list = entityTasks.get(entity);
+            if (list == null) {
+                list = new ArrayList<Runnable>();
+                entityTasks.put(entity, list);
+            }
+            list.add(runnable);
+            return mock(UniversalTask.class);
+        }
+
+        @Override
+        public UniversalTask runLater(Runnable runnable, long delay) {
+            return mock(UniversalTask.class);
+        }
+
+        @Override
+        public UniversalTask runLater(Plugin plugin, Runnable runnable, long delay) {
+            return mock(UniversalTask.class);
+        }
+
+        @Override
+        public UniversalTask runLater(Location location, Runnable runnable, long delay) {
+            return mock(UniversalTask.class);
+        }
+
+        @Override
+        public UniversalTask runLater(Plugin plugin, Location location, Runnable runnable, long delay) {
+            return mock(UniversalTask.class);
+        }
+
+        @Override
+        public UniversalTask runLater(Entity entity, Runnable runnable, long delay) {
+            return mock(UniversalTask.class);
+        }
+
+        @Override
+        public UniversalTask runLater(Plugin plugin, Entity entity, Runnable runnable, long delay) {
+            return mock(UniversalTask.class);
+        }
+
+        @Override
+        public UniversalTask runTimer(Runnable runnable, long delay, long period) {
+            return mock(UniversalTask.class);
+        }
+
+        @Override
+        public UniversalTask runTimer(Plugin plugin, Runnable runnable, long delay, long period) {
+            return mock(UniversalTask.class);
+        }
+
+        @Override
+        public UniversalTask runTimer(Location location, Runnable runnable, long delay, long period) {
+            return mock(UniversalTask.class);
+        }
+
+        @Override
+        public UniversalTask runTimer(Plugin plugin, Location location, Runnable runnable, long delay, long period) {
+            return mock(UniversalTask.class);
+        }
+
+        @Override
+        public UniversalTask runTimer(Entity entity, Runnable runnable, long delay, Runnable retired, long period) {
+            return mock(UniversalTask.class);
+        }
+
+        @Override
+        public UniversalTask runTimer(Plugin plugin, Entity entity, Runnable runnable, long delay, Runnable retired, long period) {
+            return mock(UniversalTask.class);
+        }
+
+        @Override
+        public UniversalTask runAsync(Runnable runnable) {
+            return mock(UniversalTask.class);
+        }
+
+        @Override
+        public UniversalTask runAsync(Plugin plugin, Runnable runnable) {
+            return mock(UniversalTask.class);
+        }
+
+        @Override
+        public UniversalTask runLaterAsync(Runnable runnable, long delay) {
+            return mock(UniversalTask.class);
+        }
+
+        @Override
+        public UniversalTask runLaterAsync(Plugin plugin, Runnable runnable, long delay) {
+            return mock(UniversalTask.class);
+        }
+
+        @Override
+        public UniversalTask runTimerAsync(Runnable runnable, long delay, long period) {
+            return mock(UniversalTask.class);
+        }
+
+        @Override
+        public UniversalTask runTimerAsync(Plugin plugin, Runnable runnable, long delay, long period) {
+            return mock(UniversalTask.class);
+        }
+
+        @Override
+        public void cancelAllTasks(Plugin plugin) {
+        }
+
+        @Override
+        public void cancelTask(UniversalTask task) {
+        }
+
+        @Override
+        public CompletableFuture<Boolean> teleportAsync(Entity entity, Location location) {
+            return CompletableFuture.completedFuture(Boolean.TRUE);
+        }
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void paperCanvasForwardingMapUnregisterCleansBrigadierAndSyncsPlayersOnFolia() {
+        Server server = mock(Server.class);
+        PluginManager pluginManager = mock(PluginManager.class);
+        when(server.getPluginManager()).thenReturn(pluginManager);
+
+        Player alice = mock(Player.class);
+        Player bob = mock(Player.class);
+        when(alice.isOnline()).thenReturn(true);
+        when(bob.isOnline()).thenReturn(true);
+        when(alice.getName()).thenReturn("Alice");
+        when(bob.getName()).thenReturn("Bob");
+        when(server.getOnlinePlayers()).thenReturn((Collection) Arrays.asList(alice, bob));
+
+        Plugin plugin = mock(Plugin.class);
+        when(plugin.getName()).thenReturn("YEss");
+        when(plugin.getDataFolder()).thenReturn(tempDir.toFile());
+        when(plugin.isEnabled()).thenReturn(true);
+        Logger logger = mock(Logger.class);
+
+        FakeBukkitBrigForwardingMap forwardingMap = new FakeBukkitBrigForwardingMap();
+        FakePaperCommandMap commandMap = new FakePaperCommandMap(server, forwardingMap);
+        RecordingFoliaScheduler scheduler = new RecordingFoliaScheduler();
+
+        // 证明 entrySet().iterator().remove() 在模拟的 BukkitBrigForwardingMap 上确实会抛 UnsupportedOperationException
+        CommandManagerImpl manager = new CommandManagerImpl(plugin, logger, commandMap, server, scheduler);
+
+        CommandNode spawnNode = CommandNode.literal("spawn")
+                .aliases("sp", "lobby")
+                .permission("yess.spawn.use")
+                .permissionDefault("true")
+                .description("Teleport to spawn")
+                .executes((s, ctx) -> {});
+
+        manager.register(spawnNode);
+
+        // 注册后：全部裸名与命名空间名均在 forwardingMap 与 NMS Brigadier root 中
+        List<String> expectedKeys = Arrays.asList("spawn", "yess:spawn", "sp", "yess:sp", "lobby", "yess:lobby");
+        for (String key : expectedKeys) {
+            assertTrue(forwardingMap.containsKey(key), "Expected key in forwardingMap: " + key);
+            assertNotNull(forwardingMap.nmsRoot().children.get(key), "Expected key in Brigadier children: " + key);
+            assertNotNull(forwardingMap.nmsRoot().literals.get(key), "Expected key in Brigadier literals: " + key);
+        }
+        WrappedCommand registeredWrapped = (WrappedCommand) forwardingMap.get("spawn");
+        assertNotNull(registeredWrapped);
+        assertTrue(registeredWrapped.isActive());
+
+        // 注册后应在全局线程调度，再分派到每个在线玩家的实体线程先重算权限再刷新客户端命令树
+        assertEquals(1, scheduler.globalTasks.size());
+        verify(alice, never()).recalculatePermissions();
+        verify(alice, never()).updateCommands();
+        scheduler.drainAll();
+
+        InOrder aliceOrder = inOrder(alice);
+        aliceOrder.verify(alice).recalculatePermissions();
+        aliceOrder.verify(alice).updateCommands();
+        InOrder bobOrder = inOrder(bob);
+        bobOrder.verify(bob).recalculatePermissions();
+        bobOrder.verify(bob).updateCommands();
+        verify(pluginManager).addPermission(any(Permission.class));
+
+        // 关键验证：注销命令绝不能触发 UnsupportedOperationException，且必须从 forwardingMap 与 Brigadier 彻底删除
+        assertTrue(manager.unregisterCommand("spawn"));
+        assertFalse(manager.isRegistered("spawn"));
+        assertFalse(registeredWrapped.isActive());
+        assertFalse(registeredWrapped.testPermissionSilent(alice));
+        assertFalse(registeredWrapped.execute(alice, "spawn", new String[0]));
+        assertTrue(registeredWrapped.tabComplete(alice, "spawn", new String[]{""}).isEmpty());
+
+        for (String key : expectedKeys) {
+            assertFalse(forwardingMap.containsKey(key), "Key leaked in forwardingMap: " + key);
+            assertNull(forwardingMap.nmsRoot().children.get(key), "Key leaked in Brigadier children: " + key);
+            assertNull(forwardingMap.nmsRoot().literals.get(key), "Key leaked in Brigadier literals: " + key);
+            assertNull(forwardingMap.nmsRoot().arguments.get(key), "Key leaked in Brigadier arguments: " + key);
+        }
+
+        // 注销后同样通过 Folia 全局线程 -> 逐玩家实体线程触发 Player#updateCommands()
+        assertEquals(1, scheduler.globalTasks.size());
+        scheduler.drainAll();
+        verify(alice, times(2)).updateCommands();
+        verify(bob, times(2)).updateCommands();
+        verify(logger, never()).warn(anyString(), any());
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void nonForwardingSpigotBrigadierCleanupAndSyncFallback() {
+        FakeVanillaBrigadierRootNode nmsRoot = new FakeVanillaBrigadierRootNode();
+        FakeBrigadierDispatcher brigDispatcher = new FakeBrigadierDispatcher(nmsRoot);
+        FakeMinecraftServer mcServer = new FakeMinecraftServer(new FakeNmsCommands(brigDispatcher));
+
+        FakeCraftServer server = mock(FakeCraftServer.class);
+        when(server.getServer()).thenReturn(mcServer);
+        when(server.isPrimaryThread()).thenReturn(true);
+
+        Player player = mock(Player.class);
+        when(player.isOnline()).thenReturn(true);
+        when(player.getName()).thenReturn("Steve");
+        when(server.getOnlinePlayers()).thenReturn((Collection) Collections.singletonList(player));
+
+        TestCommandMap commandMap = new TestCommandMap(server);
+        Plugin plugin = mock(Plugin.class);
+        when(plugin.getName()).thenReturn("YEss");
+        when(plugin.getDataFolder()).thenReturn(tempDir.toFile());
+        when(plugin.isEnabled()).thenReturn(true);
+        Logger logger = mock(Logger.class);
+
+        // 预置他插件命令（spawn）与原版命令（tp）到 Brigadier root
+        org.bukkit.command.Command foreignSpawn = new org.bukkit.command.Command("spawn") {
+            @Override
+            public boolean execute(CommandSender sender, String label, String[] args) {
+                return true;
+            }
+        };
+        commandMap.register("HuskHomes", foreignSpawn);
+        nmsRoot.addLiteral("spawn", new FakeBukkitCommandNode("spawn", foreignSpawn));
+        nmsRoot.addLiteral("tp", new Object()); // 原版 Brigadier 节点（无 BukkitCommand）
+
+        CommandManagerImpl manager = new CommandManagerImpl(plugin, logger, commandMap, server, null);
+        CommandNode homeNode = CommandNode.literal("home")
+                .aliases("h")
+                .executes((s, ctx) -> {});
+        manager.register(homeNode);
+
+        org.bukkit.command.Command wrappedHome = commandMap.known().get("home");
+        assertNotNull(wrappedHome);
+        // 模拟旧版 Spigot/Paper：syncCommands() 把命令复制进了独立的 Brigadier 树（含 children/literals/arguments）
+        for (String key : Arrays.asList("home", "yess:home", "h", "yess:h")) {
+            FakeBukkitCommandNode node = new FakeBukkitCommandNode(key, wrappedHome);
+            nmsRoot.children.put(key, node);
+            nmsRoot.literals.put(key, node);
+            nmsRoot.arguments.put(key, node);
+        }
+
+        // 注册时在非 Folia 服务端应调用 Server#syncCommands()
+        verify(server, times(1)).syncCommands();
+
+        // 模拟 syncCommands() 抛出异常时，验证记录告警并降级到 Player#updateCommands()
+        doThrow(new RuntimeException("sync boom")).when(server).syncCommands();
+
+        assertTrue(manager.unregisterCommand("home"));
+
+        for (String key : Arrays.asList("home", "yess:home", "h", "yess:h")) {
+            assertFalse(commandMap.known().containsKey(key), "Leaked in knownCommands: " + key);
+            assertFalse(nmsRoot.children.containsKey(key), "Leaked in Brigadier children: " + key);
+            assertFalse(nmsRoot.literals.containsKey(key), "Leaked in Brigadier literals: " + key);
+            assertFalse(nmsRoot.arguments.containsKey(key), "Leaked in Brigadier arguments: " + key);
+        }
+
+        // 他插件与原版命令在 CommandMap 和 Brigadier 中均完好无损
+        assertSame(foreignSpawn, commandMap.known().get("spawn"));
+        assertTrue(nmsRoot.children.containsKey("spawn"));
+        assertTrue(nmsRoot.children.containsKey("tp"));
+
+        // syncCommands 抛错后应降级调用 player.updateCommands() 并记录告警
+        verify(player, times(1)).updateCommands();
+        verify(logger, atLeastOnce()).warn(contains("Server#syncCommands()"), any());
+    }
+
+    /** 实现 PluginIdentifiableCommand 的外部命令，用于测试原命令还原与停用插件防复活。 */
+    static final class ForeignPluginCommand extends org.bukkit.command.Command implements PluginIdentifiableCommand {
+        private final Plugin owner;
+
+        ForeignPluginCommand(String name, Plugin owner) {
+            super(name);
+            this.owner = owner;
+        }
+
+        @Override
+        public boolean execute(CommandSender sender, String commandLabel, String[] args) {
+            return true;
+        }
+
+        @Override
+        public Plugin getPlugin() {
+            return owner;
+        }
+    }
+
+    @Test
+    void foreignCommandPreservedAndOverwrittenForeignCommandRestoredOnUnregister() {
+        Server server = mock(Server.class);
+        FakeBukkitBrigForwardingMap forwardingMap = new FakeBukkitBrigForwardingMap();
+        FakePaperCommandMap commandMap = new FakePaperCommandMap(server, forwardingMap);
+
+        Plugin yessPlugin = mock(Plugin.class);
+        when(yessPlugin.getName()).thenReturn("YEss");
+        when(yessPlugin.getDataFolder()).thenReturn(tempDir.toFile());
+        when(yessPlugin.isEnabled()).thenReturn(true);
+
+        Plugin huskHomesPlugin = mock(Plugin.class);
+        when(huskHomesPlugin.isEnabled()).thenReturn(true);
+
+        Plugin disabledOtherPlugin = mock(Plugin.class);
+        AtomicBoolean otherEnabled = new AtomicBoolean(true);
+        when(disabledOtherPlugin.isEnabled()).thenAnswer(inv -> otherEnabled.get());
+
+        Logger logger = mock(Logger.class);
+
+        // 1. 他插件主命令 spawn（不可覆盖）：YEss 注册 spawn 仅占 yess:spawn，注销后绝不破坏原 spawn
+        ForeignPluginCommand huskSpawn = new ForeignPluginCommand("spawn", huskHomesPlugin);
+        commandMap.register("huskhomes", huskSpawn);
+
+        // 2. 他插件别名 tp（SimpleCommandMap 允许其他插件主命令覆盖别名，与 Vanilla/Paper Brigadier 覆盖效果一致）
+        ForeignPluginCommand otherWarp = new ForeignPluginCommand("otherwarp", huskHomesPlugin);
+        otherWarp.setAliases(Collections.singletonList("tp"));
+        commandMap.register("huskhomes", otherWarp);
+        assertSame(otherWarp, forwardingMap.get("tp"));
+
+        // 3. 另一插件别名 fly，但稍后该插件被停用：YEss 注销 fly 时不应复活已停用插件的命令
+        ForeignPluginCommand dyingPluginCmd = new ForeignPluginCommand("dyingcmd", disabledOtherPlugin);
+        dyingPluginCmd.setAliases(Collections.singletonList("fly"));
+        commandMap.register("dyingplugin", dyingPluginCmd);
+        assertSame(dyingPluginCmd, forwardingMap.get("fly"));
+
+        CommandManagerImpl manager = new CommandManagerImpl(yessPlugin, logger, commandMap);
+
+        manager.register(CommandNode.literal("spawn").executes((s, ctx) -> {}));
+        manager.register(CommandNode.literal("tp").executes((s, ctx) -> {}));
+        manager.register(CommandNode.literal("fly").executes((s, ctx) -> {}));
+
+        // 校验注册态：spawn 保持 HuskHomes；yess:spawn 为 YEss；tp 与 fly 已被 YEss 覆盖
+        assertSame(huskSpawn, forwardingMap.get("spawn"));
+        assertTrue(forwardingMap.get("yess:spawn") instanceof WrappedCommand);
+        assertTrue(forwardingMap.get("tp") instanceof WrappedCommand);
+        assertTrue(forwardingMap.get("fly") instanceof WrappedCommand);
+
+        // 模拟 dyingplugin 随后被停用
+        otherEnabled.set(false);
+
+        // 注销 spawn：yess:spawn 移除，HuskHomes 的 spawn 完好
+        assertTrue(manager.unregisterCommand("spawn"));
+        assertFalse(forwardingMap.containsKey("yess:spawn"));
+        assertSame(huskSpawn, forwardingMap.get("spawn"));
+
+        // 注销 tp：yess:tp 移除，原本被覆盖的 otherWarp("tp") 安全还原
+        assertTrue(manager.unregisterCommand("tp"));
+        assertFalse(forwardingMap.containsKey("yess:tp"));
+        assertSame(otherWarp, forwardingMap.get("tp"));
+
+        // 注销 fly：原插件已停用，fly 与 yess:fly 彻底移除（不复活停用插件）
+        assertTrue(manager.unregisterCommand("fly"));
+        assertFalse(forwardingMap.containsKey("yess:fly"));
+        assertFalse(forwardingMap.containsKey("fly"));
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void reloadDisabledCommandInCommandsYmlUnregistersCleanlyOnForwardingMap() throws Exception {
+        Server server = mock(Server.class);
+        Player player = mock(Player.class);
+        when(player.isOnline()).thenReturn(true);
+        when(player.getName()).thenReturn("Alex");
+        when(server.getOnlinePlayers()).thenReturn((Collection) Collections.singletonList(player));
+
+        Plugin plugin = mock(Plugin.class);
+        when(plugin.getName()).thenReturn("YEss");
+        when(plugin.getDataFolder()).thenReturn(tempDir.toFile());
+        when(plugin.isEnabled()).thenReturn(true);
+        Logger logger = mock(Logger.class);
+
+        FakeBukkitBrigForwardingMap forwardingMap = new FakeBukkitBrigForwardingMap();
+        FakePaperCommandMap commandMap = new FakePaperCommandMap(server, forwardingMap);
+        RecordingFoliaScheduler scheduler = new RecordingFoliaScheduler();
+
+        CommandManagerImpl manager = new CommandManagerImpl(plugin, logger, commandMap, server, scheduler);
+        manager.register(CommandNode.literal("hat").aliases("head").executes((s, ctx) -> {}));
+        scheduler.drainAll();
+
+        assertTrue(forwardingMap.containsKey("hat"));
+        assertTrue(forwardingMap.containsKey("yess:hat"));
+        assertTrue(forwardingMap.containsKey("head"));
+        assertTrue(forwardingMap.containsKey("yess:head"));
+
+        // 在 commands.yml 中禁用 hat，再调用 reload()
+        File commandsYml = new File(tempDir.toFile(), "commands.yml");
+        String content = new String(Files.readAllBytes(commandsYml.toPath()), StandardCharsets.UTF_8);
+        String disabledContent = content.replace("enabled: true", "enabled: false");
+        Files.write(commandsYml.toPath(), disabledContent.getBytes(StandardCharsets.UTF_8));
+
+        manager.reload();
+        scheduler.drainAll();
+
+        assertFalse(forwardingMap.containsKey("hat"));
+        assertFalse(forwardingMap.containsKey("yess:hat"));
+        assertFalse(forwardingMap.containsKey("head"));
+        assertFalse(forwardingMap.containsKey("yess:head"));
+        verify(player, times(2)).updateCommands();
     }
 }
