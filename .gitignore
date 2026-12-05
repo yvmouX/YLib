@@ -41,3 +41,4 @@ tmp/
 /core/database/build
 /core/module/build
 /core/messaging/build
+/core/event/build

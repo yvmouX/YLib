@@ -4,6 +4,7 @@ import cn.yvmou.ylib.command.CommandManager;
 import cn.yvmou.ylib.config.ConfigurationManager;
 import cn.yvmou.ylib.database.Database;
 import cn.yvmou.ylib.database.DatabaseConfig;
+import cn.yvmou.ylib.event.RespawnService;
 import cn.yvmou.ylib.logger.Logger;
 import cn.yvmou.ylib.message.MessageService;
 import cn.yvmou.ylib.message.MessageSettings;
@@ -83,7 +84,14 @@ public class YLib {
      * 建议在插件 {@code onDisable} 清理收尾或单元测试 {@code @AfterEach} 隔离环境时调用。
      */
     public static void shutdown() {
+        YLib current = instance;
         instance = null;
+        if (current != null && current.respawnService != null) {
+            try {
+                current.respawnService.unregisterAll();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     // Plugin instance
@@ -98,6 +106,7 @@ public class YLib {
     private volatile Database database;
     private volatile ModuleManager moduleManager;
     private volatile CrossServerBus crossServerBus;
+    private volatile RespawnService respawnService;
     private YLibServices services;
 
     private YLib(@NotNull JavaPlugin plugin, @Nullable UniversalScheduler schedulerOverride) throws YLibException {
@@ -268,7 +277,7 @@ public class YLib {
     @NotNull
     public ModuleManager createModuleManager(boolean defaultEnabled) {
         ModuleManager manager = services.createModuleManager(
-                plugin, logger, commandManager, this::getScheduler, defaultEnabled);
+                plugin, logger, commandManager, this::getScheduler, this::getRespawnService, defaultEnabled);
         if (moduleManager == null) {
             moduleManager = manager;
         }
@@ -323,6 +332,32 @@ public class YLib {
             throw new IllegalStateException("CrossServerBus has not been created yet. Call createCrossServerBus(config) first.");
         }
         return bus;
+    }
+
+    // ========= 跨平台重生事件桥接 =========
+
+    /**
+     * 获取跨平台重生事件桥接服务（Canvas / Folia / Paper / Spigot），按需懒初始化并缓存。
+     */
+    @NotNull
+    public RespawnService getRespawnService() {
+        RespawnService service = respawnService;
+        if (service == null) {
+            synchronized (this) {
+                service = respawnService;
+                if (service == null) {
+                    service = services.createRespawnService(plugin, serverType, this::getScheduler, logger);
+                    respawnService = service;
+                }
+            }
+        }
+        return service;
+    }
+
+    /** 获取当前探测到的服务端内核类型。 */
+    @NotNull
+    public ServerType getServerType() {
+        return serverType;
     }
 
     // ========= 日志服务 ==========

@@ -7,6 +7,8 @@ import cn.yvmou.ylib.config.ConfigurationManagerImpl;
 import cn.yvmou.ylib.database.Database;
 import cn.yvmou.ylib.database.DatabaseConfig;
 import cn.yvmou.ylib.database.DatabaseImpl;
+import cn.yvmou.ylib.event.RespawnService;
+import cn.yvmou.ylib.event.RespawnServiceImpl;
 import cn.yvmou.ylib.logger.Logger;
 import cn.yvmou.ylib.logger.LoggerImpl;
 import cn.yvmou.ylib.message.MessageService;
@@ -60,9 +62,20 @@ public class CoreServices implements YLibServices {
             @NotNull Logger logger,
             @NotNull CommandManager commandManager,
             @NotNull Supplier<UniversalScheduler> schedulerSupplier,
+            @NotNull Supplier<RespawnService> respawnServiceSupplier,
             boolean defaultEnabled
     ) {
-        return new ModuleManagerImpl(plugin, logger, commandManager, schedulerSupplier, defaultEnabled);
+        return new ModuleManagerImpl(plugin, logger, commandManager, schedulerSupplier, respawnServiceSupplier, defaultEnabled);
+    }
+
+    @Override
+    public RespawnService createRespawnService(
+            @NotNull Plugin plugin,
+            @NotNull ServerType serverType,
+            @NotNull Supplier<UniversalScheduler> schedulerSupplier,
+            @Nullable Logger logger
+    ) {
+        return new RespawnServiceImpl(plugin, serverType, schedulerSupplier, logger);
     }
 
     @Override

@@ -4,6 +4,7 @@ import cn.yvmou.ylib.command.CommandManager;
 import cn.yvmou.ylib.config.ConfigurationManager;
 import cn.yvmou.ylib.database.Database;
 import cn.yvmou.ylib.database.DatabaseConfig;
+import cn.yvmou.ylib.event.RespawnService;
 import cn.yvmou.ylib.logger.Logger;
 import cn.yvmou.ylib.message.MessageService;
 import cn.yvmou.ylib.message.MessageSettings;
@@ -54,9 +55,22 @@ public interface YLibServices {
             @NotNull Logger logger,
             @NotNull CommandManager commandManager,
             @NotNull Supplier<UniversalScheduler> schedulerSupplier,
+            @NotNull Supplier<RespawnService> respawnServiceSupplier,
             boolean defaultEnabled
     ) {
         throw new UnsupportedOperationException("This YLibServices provider does not implement createModuleManager");
+    }
+
+    /**
+     * 创建跨平台重生事件桥接服务（Canvas / Folia / Paper / Spigot）。
+     */
+    default RespawnService createRespawnService(
+            @NotNull Plugin plugin,
+            @NotNull ServerType serverType,
+            @NotNull Supplier<UniversalScheduler> schedulerSupplier,
+            @Nullable Logger logger
+    ) {
+        throw new UnsupportedOperationException("This YLibServices provider does not implement createRespawnService");
     }
 
     /**

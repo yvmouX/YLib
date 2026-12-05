@@ -3,11 +3,15 @@ package cn.yvmou.ylib.module;
 import cn.yvmou.ylib.command.CommandManager;
 import cn.yvmou.ylib.command.annotation.Command;
 import cn.yvmou.ylib.command.tree.CommandNode;
+import cn.yvmou.ylib.event.RespawnContext;
+import cn.yvmou.ylib.event.RespawnService;
+import cn.yvmou.ylib.event.RespawnSubscription;
 import cn.yvmou.ylib.logger.Logger;
 import cn.yvmou.ylib.scheduler.UniversalScheduler;
 import cn.yvmou.ylib.scheduler.UniversalTask;
 import org.bukkit.Location;
 import org.bukkit.entity.Entity;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.plugin.Plugin;
@@ -25,6 +29,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -38,6 +43,7 @@ final class ModuleContextImpl implements ModuleContext {
     private final Logger logger;
     private final CommandManager commandManager;
     private final Supplier<UniversalScheduler> schedulerSupplier;
+    private final Supplier<RespawnService> respawnServiceSupplier;
 
     private final Object lock = new Object();
     private final AtomicBoolean closed = new AtomicBoolean(false);
@@ -51,13 +57,15 @@ final class ModuleContextImpl implements ModuleContext {
             @NotNull Plugin plugin,
             @NotNull Logger logger,
             @NotNull CommandManager commandManager,
-            @NotNull Supplier<UniversalScheduler> schedulerSupplier
+            @NotNull Supplier<UniversalScheduler> schedulerSupplier,
+            @NotNull Supplier<RespawnService> respawnServiceSupplier
     ) {
         this.moduleId = moduleId;
         this.plugin = plugin;
         this.logger = logger;
         this.commandManager = commandManager;
         this.schedulerSupplier = schedulerSupplier;
+        this.respawnServiceSupplier = respawnServiceSupplier;
     }
 
     @Override
@@ -92,6 +100,16 @@ final class ModuleContextImpl implements ModuleContext {
 
     @Override
     @NotNull
+    public RespawnService getRespawnService() {
+        RespawnService service = respawnServiceSupplier.get();
+        if (service == null) {
+            throw new IllegalStateException("RespawnService is not available for module '" + moduleId + "'");
+        }
+        return service;
+    }
+
+    @Override
+    @NotNull
     public <T extends Listener> T registerListener(@NotNull T listener) {
         Objects.requireNonNull(listener, "listener");
         ensureOpen();
@@ -113,6 +131,46 @@ final class ModuleContextImpl implements ModuleContext {
             listeners.remove(listener);
         }
         HandlerList.unregisterAll(listener);
+    }
+
+    @Override
+    @NotNull
+    public RespawnSubscription onRespawn(@NotNull Consumer<RespawnContext> handler) {
+        return onRespawn(EventPriority.NORMAL, handler);
+    }
+
+    @Override
+    @NotNull
+    public RespawnSubscription onRespawn(@NotNull EventPriority priority, @NotNull Consumer<RespawnContext> handler) {
+        Objects.requireNonNull(priority, "priority");
+        Objects.requireNonNull(handler, "handler");
+        ensureOpen();
+        RespawnSubscription subscription = getRespawnService().onRespawn(plugin, priority, handler);
+        if (closed.get()) {
+            subscription.close();
+            throw new IllegalStateException("Module '" + moduleId + "' context is closed");
+        }
+        return trackCloseable(subscription);
+    }
+
+    @Override
+    @NotNull
+    public RespawnSubscription onPostRespawn(@NotNull Consumer<RespawnContext> handler) {
+        return onPostRespawn(EventPriority.NORMAL, handler);
+    }
+
+    @Override
+    @NotNull
+    public RespawnSubscription onPostRespawn(@NotNull EventPriority priority, @NotNull Consumer<RespawnContext> handler) {
+        Objects.requireNonNull(priority, "priority");
+        Objects.requireNonNull(handler, "handler");
+        ensureOpen();
+        RespawnSubscription subscription = getRespawnService().onPostRespawn(plugin, priority, handler);
+        if (closed.get()) {
+            subscription.close();
+            throw new IllegalStateException("Module '" + moduleId + "' context is closed");
+        }
+        return trackCloseable(subscription);
     }
 
     @Override

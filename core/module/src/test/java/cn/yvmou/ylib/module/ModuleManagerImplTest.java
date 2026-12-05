@@ -1,15 +1,28 @@
 package cn.yvmou.ylib.module;
 
+import cn.yvmou.ylib.ServerType;
 import cn.yvmou.ylib.command.CommandManager;
 import cn.yvmou.ylib.command.annotation.Command;
 import cn.yvmou.ylib.command.tree.CommandNode;
+import cn.yvmou.ylib.event.RespawnService;
+import cn.yvmou.ylib.event.RespawnServiceImpl;
+import cn.yvmou.ylib.event.RespawnSubscription;
 import cn.yvmou.ylib.logger.Logger;
 import cn.yvmou.ylib.scheduler.TestScheduler;
 import cn.yvmou.ylib.scheduler.UniversalTask;
+import org.bukkit.Location;
 import org.bukkit.Server;
+import org.bukkit.World;
+import org.bukkit.entity.Player;
+import org.bukkit.event.Event;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerRespawnEvent;
+import org.bukkit.plugin.EventExecutor;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginManager;
+import org.bukkit.plugin.RegisteredListener;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -43,9 +56,15 @@ class ModuleManagerImplTest {
 
         Logger logger = mock(Logger.class);
         CommandManager commandManager = mock(CommandManager.class);
+        RespawnService respawnService = mock(RespawnService.class);
+        RespawnSubscription respawnSub = mock(RespawnSubscription.class);
+        RespawnSubscription postRespawnSub = mock(RespawnSubscription.class);
+        when(respawnService.onRespawn(eq(plugin), eq(EventPriority.HIGH), any())).thenReturn(respawnSub);
+        when(respawnService.onPostRespawn(eq(plugin), eq(EventPriority.NORMAL), any())).thenReturn(postRespawnSub);
         TestScheduler scheduler = TestScheduler.immediate();
 
-        ModuleManagerImpl manager = new ModuleManagerImpl(plugin, logger, commandManager, () -> scheduler, false);
+        ModuleManagerImpl manager = new ModuleManagerImpl(
+                plugin, logger, commandManager, () -> scheduler, () -> respawnService, false);
         assertFalse(manager.isDefaultEnabled());
 
         List<String> events = new ArrayList<String>();
@@ -58,6 +77,8 @@ class ModuleManagerImplTest {
             protected void onEnable(ModuleContext context) {
                 events.add("enable:home");
                 context.registerListener(listener);
+                context.onRespawn(EventPriority.HIGH, ctx -> {});
+                context.onPostRespawn(ctx -> {});
                 context.registerCommand(new DummyHomeCommand());
                 context.registerCommand(CommandNode.literal("sethome").executes((s, ctx) -> {}));
                 context.runTask(() -> events.add("oneshot"));
@@ -127,6 +148,8 @@ class ModuleManagerImplTest {
         assertEquals(ModuleState.DISABLED, manager.getState("home"));
         assertNull(homeModule.getContext());
         assertTrue(closeableClosed.get());
+        verify(respawnSub).close();
+        verify(postRespawnSub).close();
         verify(commandManager).unregisterCommand("home");
         verify(commandManager).unregisterCommand("sethome");
 
@@ -155,8 +178,12 @@ class ModuleManagerImplTest {
 
         Logger logger = mock(Logger.class);
         CommandManager commandManager = mock(CommandManager.class);
+        RespawnService respawnService = mock(RespawnService.class);
+        RespawnSubscription leakedRespawnSub = mock(RespawnSubscription.class);
+        when(respawnService.onRespawn(eq(plugin), eq(EventPriority.NORMAL), any())).thenReturn(leakedRespawnSub);
         TestScheduler scheduler = TestScheduler.immediate();
-        ModuleManagerImpl manager = new ModuleManagerImpl(plugin, logger, commandManager, () -> scheduler, false);
+        ModuleManagerImpl manager = new ModuleManagerImpl(
+                plugin, logger, commandManager, () -> scheduler, () -> respawnService, false);
 
         AtomicBoolean rolledBack = new AtomicBoolean(false);
         final UniversalTask[] leakedTask = new UniversalTask[1];
@@ -165,6 +192,7 @@ class ModuleManagerImplTest {
             @Override
             protected void onEnable(ModuleContext context) {
                 context.registerCommand(CommandNode.literal("broken_cmd"));
+                context.onRespawn(ctx -> {});
                 leakedTask[0] = context.runTimer(() -> {}, 1L, 1L);
                 context.addCleanup(() -> rolledBack.set(true));
                 throw new RuntimeException("boom during enable");
@@ -189,6 +217,7 @@ class ModuleManagerImplTest {
         assertNull(broken.getContext());
         assertTrue(rolledBack.get());
         assertTrue(leakedTask[0].isCancelled());
+        verify(leakedRespawnSub).close();
         verify(commandManager).unregisterCommand("broken_cmd");
 
         // 异常隔离：healthy 模块正常启用
@@ -206,8 +235,10 @@ class ModuleManagerImplTest {
         Plugin plugin = mock(Plugin.class);
         Logger logger = mock(Logger.class);
         CommandManager commandManager = mock(CommandManager.class);
+        RespawnService respawnService = mock(RespawnService.class);
         TestScheduler scheduler = TestScheduler.immediate();
-        ModuleManagerImpl manager = new ModuleManagerImpl(plugin, logger, commandManager, () -> scheduler, false);
+        ModuleManagerImpl manager = new ModuleManagerImpl(
+                plugin, logger, commandManager, () -> scheduler, () -> respawnService, false);
 
         List<String> order = new ArrayList<String>();
         for (final String id : Arrays.asList("first", "second", "third")) {
@@ -227,5 +258,88 @@ class ModuleManagerImplTest {
         manager.enableAll();
         manager.disableAll();
         assertEquals(Arrays.asList("+first", "+second", "+third", "-third", "-second", "-first"), order);
+    }
+
+    @Test
+    void moduleContextRespawnHooksUnregisterAutomaticallyOnDisable() throws Exception {
+        try {
+            Plugin plugin = mock(Plugin.class);
+            Server server = mock(Server.class);
+            PluginManager pluginManager = mock(PluginManager.class);
+            when(plugin.getName()).thenReturn("ModuleRespawnPlugin");
+            when(plugin.isEnabled()).thenReturn(true);
+            when(plugin.getServer()).thenReturn(server);
+            when(server.getPluginManager()).thenReturn(pluginManager);
+
+            doAnswer(inv -> {
+                Listener listener = inv.getArgument(1);
+                EventPriority priority = inv.getArgument(2);
+                EventExecutor executor = inv.getArgument(3);
+                Plugin owner = inv.getArgument(4);
+                boolean ignoreCancelled = Boolean.TRUE.equals(inv.getArgument(5));
+                PlayerRespawnEvent.getHandlerList().register(
+                        new RegisteredListener(listener, executor, priority, owner, ignoreCancelled));
+                return null;
+            }).when(pluginManager).registerEvent(eq(PlayerRespawnEvent.class), any(), any(), any(), any(), anyBoolean());
+
+            Logger logger = mock(Logger.class);
+            CommandManager commandManager = mock(CommandManager.class);
+            TestScheduler scheduler = TestScheduler.immediate().folia(false);
+            RespawnServiceImpl respawnService = new RespawnServiceImpl(plugin, ServerType.SPIGOT, () -> scheduler, logger);
+
+            ModuleManagerImpl manager = new ModuleManagerImpl(
+                    plugin, logger, commandManager, () -> scheduler, () -> respawnService, false);
+
+            World world = mock(World.class);
+            Location hub = new Location(world, 42.5, 80.0, 42.5);
+            Location initial = new Location(world, 0.5, 64.0, 0.5);
+            Player player = mock(Player.class);
+            when(player.getUniqueId()).thenReturn(java.util.UUID.randomUUID());
+            when(player.getName()).thenReturn("ModuleHero");
+            when(player.isOnline()).thenReturn(true);
+            when(player.getLocation()).thenReturn(initial);
+
+            AtomicInteger preHits = new AtomicInteger();
+            AtomicInteger postHits = new AtomicInteger();
+
+            manager.register(new PluginModule("spawn") {
+                @Override
+                protected void onEnable(ModuleContext context) {
+                    context.onRespawn(EventPriority.HIGH, ctx -> {
+                        preHits.incrementAndGet();
+                        ctx.setRespawnLocation(hub);
+                    });
+                    context.onPostRespawn(ctx -> postHits.incrementAndGet());
+                }
+            });
+
+            manager.enableModule("spawn");
+
+            PlayerRespawnEvent event1 = new PlayerRespawnEvent(
+                    player, initial, false, false, PlayerRespawnEvent.RespawnReason.DEATH);
+            for (RegisteredListener rl : PlayerRespawnEvent.getHandlerList().getRegisteredListeners()) {
+                rl.callEvent(event1);
+            }
+            scheduler.tick(1);
+            assertEquals(1, preHits.get());
+            assertEquals(1, postHits.get());
+            assertEquals(42.5, event1.getRespawnLocation().getX(), 1e-6);
+
+            // 停用模块后，两个跨平台重生订阅必须自动注销，后续事件不再触发
+            manager.disableModule("spawn");
+            PlayerRespawnEvent event2 = new PlayerRespawnEvent(
+                    player, initial, false, false, PlayerRespawnEvent.RespawnReason.DEATH);
+            for (RegisteredListener rl : PlayerRespawnEvent.getHandlerList().getRegisteredListeners()) {
+                rl.callEvent(event2);
+            }
+            scheduler.tick(1);
+            assertEquals(1, preHits.get());
+            assertEquals(1, postHits.get());
+            assertEquals(0.5, event2.getRespawnLocation().getX(), 1e-6);
+
+            respawnService.unregisterAll();
+        } finally {
+            HandlerList.unregisterAll();
+        }
     }
 }

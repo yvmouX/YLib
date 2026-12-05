@@ -1,6 +1,6 @@
 # YLib &nbsp; &nbsp; [![GitHub Release](https://img.shields.io/github/release/yvmouX/YLib.svg?style=flat)]() &nbsp; [![](https://jitpack.io/v/yvmouX/YLib.svg)](https://jitpack.io/#yvmouX/YLib)
 
-面向 Minecraft 插件开发的轻量跨平台基础库：**一套代码同时运行于 Canvas / Folia / Paper / Spigot（支持 MC 1.16–26.x）**，内置统一区域调度器与测试调度器、注解/树命令系统、注解配置与版本迁移、多语言与原生 Adventure 富文本消息、SQLite/MySQL 数据库与双引擎迁移、轻量模块容器、跨服消息总线与代理桥、声明式箱子菜单及聊天栏输入。
+面向 Minecraft 插件开发的轻量跨平台基础库：**一套代码同时运行于 Canvas / Folia / Paper / Spigot（支持 MC 1.16–26.x）**，内置统一区域调度器与测试调度器、跨平台重生事件桥接、注解/树命令系统、注解配置与版本迁移、多语言与原生 Adventure 富文本消息、SQLite/MySQL 数据库与双引擎迁移、轻量模块容器、跨服消息总线与代理桥、声明式箱子菜单及聊天栏输入。
 
 ## Description
 
@@ -162,8 +162,8 @@ YLib 的源码分成两层，**这是构建系统强制的边界**：
 
 | 模块 | 内容 | 你能依赖吗 |
 | --- | --- | --- |
-| `api` | 你 import 的一切：`YLib`、`ServerType`、`ServiceLocator`、`PluginInfo`、`UniversalScheduler` / `TestScheduler`、`CommandManager` / `CommandNode` / `Argument` / `CommandHelp`、`ConfigurationManager`、`MessageService` / `TextRenderer` / `Placeholders`、`Database` / `SchemaMigration`、`ModuleManager` / `PluginModule` / `ModuleContext`、`CrossServerBus` / `ProxyBridge`、`MenuTemplate` / `Menus` / `Items`、`ChatInput`、`Money`、`VersionUtils`、`Logger` / `Notices`、`LegacyCodes`… | **能** —— 这些在公开 API 承诺范围内 |
-| `core` | `*Impl`、`CommandDispatcher`、`ConfigurationLoader`、`RedisCrossServerBus`、`ModuleContextImpl`… | **不能** —— 内部实现，随时会变 |
+| `api` | 你 import 的一切：`YLib`、`ServerType`、`ServiceLocator`、`PluginInfo`、`UniversalScheduler` / `TestScheduler`、`RespawnService` / `RespawnContext` / `RespawnSubscription`、`CommandManager` / `CommandNode` / `Argument` / `CommandHelp`、`ConfigurationManager`、`MessageService` / `TextRenderer` / `Placeholders`、`Database` / `SchemaMigration`、`ModuleManager` / `PluginModule` / `ModuleContext`、`CrossServerBus` / `ProxyBridge`、`MenuTemplate` / `Menus` / `Items`、`ChatInput`、`Money`、`VersionUtils`、`Logger` / `Notices`、`LegacyCodes`… | **能** —— 这些在公开 API 承诺范围内 |
+| `core` | `*Impl`、`CommandDispatcher`、`ConfigurationLoader`、`RedisCrossServerBus`、`ModuleContextImpl`、`RespawnServiceImpl`… | **不能** —— 内部实现，随时会变 |
 
 **`core` 不在你的编译类路径上**（根项目对 `core:bootstrap` 使用 `implementation` 依赖）。IDE 不会把 `*Impl` 混入补全列表，误 import 会直接编译失败，运行时则完整打入聚合 jar。
 
@@ -372,7 +372,24 @@ ProxyBridge.connect(player, "lobby");
 
 详见 [文档/跨服消息.md](文档/跨服消息.md)。
 
-### 9. Menus（声明式箱子 GUI）
+### 9. Cross-Platform Respawn Bridge（Canvas / Folia / Paper / Spigot 重生事件统一桥接）
+
+一套代码屏蔽 Canvas（`PlayerRespawnAsyncEvent` / `PlayerPostRespawnAsyncEvent`）、Paper/Spigot（`PlayerRespawnEvent` / `PlayerPostRespawnEvent`）与原版 Folia 复活兜底差异，保证同一次死亡零重复触发、重生后回调始终落在玩家实体线程：
+
+```java
+// 配合模块容器（停用自动注销）或直接 ylib.getRespawnService()
+context.onRespawn(EventPriority.HIGH, ctx -> {
+    if (!ctx.isBedSpawn() && !ctx.isAnchorSpawn()) {
+        ctx.setRespawnLocation(hubLocation); // Paper/Spigot/Canvas 原地零闪烁，Folia 兜底自动 teleportAsync
+    }
+});
+
+context.onPostRespawn(ctx -> restoreEffects(ctx.getPlayer()));
+```
+
+详见 [文档/重生事件桥接.md](文档/重生事件桥接.md)。
+
+### 10. Menus（声明式箱子 GUI）
 
 **布局即 ASCII 图，行为即声明。** 注册期就把布局、符号、分页容量、材质名、yml 版本全部校验完——**菜单写错在启动期炸，不是玩家点开时炸**。支持 `componentTitle(...)` 原生 Adventure 标题与 `Menus.entityScheduler(...)` 区域安全刷新。
 
@@ -395,6 +412,7 @@ new AdminMenu(questService).open(player);
 |---|---|
 | [生命周期](文档/生命周期.md) | `YLib.init` / `shutdown`、装配顺序、配置五步加载、热重载与逆序关停 |
 | [调度器](文档/调度器.md) | Canvas / Folia / Paper / Spigot 统一调度、退役实体保护、异步传送与 `TestScheduler` |
+| [重生事件桥接](文档/重生事件桥接.md) | Canvas / Folia / Paper / Spigot 跨平台重生前/重生后统一桥接、零重复触发与实体线程安全 |
 | [命令系统](文档/命令系统.md) | 注解与 Builder 命令树、贪婪参数、子命令别名、动态注销、`commands.yml` 热重载 |
 | [命令帮助](文档/命令帮助.md) | 统一格式的 help 自动扫描与分页输出 |
 | [配置](文档/配置.md) | 注解配置、类型矩阵、注释（`refreshComment` / `@keep`）、验证回滚与版本迁移 |
@@ -422,6 +440,7 @@ YLib/
 │                         #   database (Database / DatabaseConfig / SchemaMigration)
 │                         #   module (PluginModule / ModuleContext / ModuleManager / ModuleState)
 │                         #   messaging (CrossServerBus / CrossServerConfig / ProxyBridge)
+│                         #   event (RespawnService / RespawnContext / RespawnSubscription)
 │                         #   menu / input (ChatInput) / math (Money) / logger / utils (VersionUtils / LegacyCodes)
 │                         #   注意：本模块编译期看不见 core，边界由构建强制
 ├── core/                 # 内部实现（Java 8，对消费方编译期不可见）
@@ -432,6 +451,7 @@ YLib/
 │   ├── database/         #   DatabaseImpl（SQLite WAL + MySQL Semaphore 连接池）
 │   ├── module/           #   ModuleManagerImpl / ModuleContextImpl（资源自动追踪与回收）
 │   ├── messaging/        #   CrossServerBusFactory / Noop / Redis(RESP2) / MysqlPoll / PluginMessage
+│   ├── event/            #   RespawnServiceImpl / RespawnEventReflector（三平台重生桥接与兜底去重）
 │   └── bootstrap/        #   CoreServices + META-INF/services/cn.yvmou.ylib.YLibServices
 ├── platform/             # 平台调度适配层
 │   ├── canvas/           #   Canvas 专用实现（Java 17，复用 Folia 区域调度）

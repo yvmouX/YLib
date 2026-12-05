@@ -1,6 +1,7 @@
 package cn.yvmou.ylib.module;
 
 import cn.yvmou.ylib.command.CommandManager;
+import cn.yvmou.ylib.event.RespawnService;
 import cn.yvmou.ylib.logger.Logger;
 import cn.yvmou.ylib.scheduler.UniversalScheduler;
 import org.bukkit.plugin.Plugin;
@@ -29,6 +30,7 @@ public final class ModuleManagerImpl implements ModuleManager {
     private final Logger logger;
     private final CommandManager commandManager;
     private final Supplier<UniversalScheduler> schedulerSupplier;
+    private final Supplier<RespawnService> respawnServiceSupplier;
     private final boolean defaultEnabled;
 
     private final Map<String, PluginModule> modules = new LinkedHashMap<String, PluginModule>();
@@ -39,12 +41,14 @@ public final class ModuleManagerImpl implements ModuleManager {
             @NotNull Logger logger,
             @NotNull CommandManager commandManager,
             @NotNull Supplier<UniversalScheduler> schedulerSupplier,
+            @NotNull Supplier<RespawnService> respawnServiceSupplier,
             boolean defaultEnabled
     ) {
         this.plugin = Objects.requireNonNull(plugin, "plugin");
         this.logger = Objects.requireNonNull(logger, "logger");
         this.commandManager = Objects.requireNonNull(commandManager, "commandManager");
         this.schedulerSupplier = Objects.requireNonNull(schedulerSupplier, "schedulerSupplier");
+        this.respawnServiceSupplier = Objects.requireNonNull(respawnServiceSupplier, "respawnServiceSupplier");
         this.defaultEnabled = defaultEnabled;
     }
 
@@ -99,7 +103,7 @@ public final class ModuleManagerImpl implements ModuleManager {
             return true;
         }
         ModuleContextImpl context = new ModuleContextImpl(
-                module.getId(), plugin, logger, commandManager, schedulerSupplier);
+                module.getId(), plugin, logger, commandManager, schedulerSupplier, respawnServiceSupplier);
         module.attachContext(context);
         try {
             module.invokeEnable(context);

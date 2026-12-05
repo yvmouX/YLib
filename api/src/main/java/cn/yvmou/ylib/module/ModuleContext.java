@@ -2,17 +2,22 @@ package cn.yvmou.ylib.module;
 
 import cn.yvmou.ylib.command.CommandManager;
 import cn.yvmou.ylib.command.tree.CommandNode;
+import cn.yvmou.ylib.event.RespawnContext;
+import cn.yvmou.ylib.event.RespawnService;
+import cn.yvmou.ylib.event.RespawnSubscription;
 import cn.yvmou.ylib.logger.Logger;
 import cn.yvmou.ylib.scheduler.UniversalScheduler;
 import cn.yvmou.ylib.scheduler.UniversalTask;
 import org.bukkit.Location;
 import org.bukkit.entity.Entity;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * 绑定到单个 {@link PluginModule} 实例的托管上下文。
@@ -38,6 +43,9 @@ public interface ModuleContext {
     @NotNull
     CommandManager getCommandManager();
 
+    @NotNull
+    RespawnService getRespawnService();
+
     // ========== 事件监听托管 ==========
 
     /** 注册 Bukkit 事件监听器并托管，模块停用时自动 {@code HandlerList.unregisterAll(listener)}。 */
@@ -46,6 +54,22 @@ public interface ModuleContext {
 
     /** 提前手动注销一个托管监听器。 */
     void unregisterListener(@NotNull Listener listener);
+
+    /** 注册跨平台重生前监听（默认 {@link EventPriority#NORMAL}）并自动纳管，模块停用时自动注销。 */
+    @NotNull
+    RespawnSubscription onRespawn(@NotNull Consumer<RespawnContext> handler);
+
+    /** 注册跨平台重生前监听并自动纳管，模块停用时自动注销。 */
+    @NotNull
+    RespawnSubscription onRespawn(@NotNull EventPriority priority, @NotNull Consumer<RespawnContext> handler);
+
+    /** 注册跨平台重生后监听（默认 {@link EventPriority#NORMAL}，保证在玩家实体线程安全执行）并自动纳管，模块停用时自动注销。 */
+    @NotNull
+    RespawnSubscription onPostRespawn(@NotNull Consumer<RespawnContext> handler);
+
+    /** 注册跨平台重生后监听（保证在玩家实体线程安全执行）并自动纳管，模块停用时自动注销。 */
+    @NotNull
+    RespawnSubscription onPostRespawn(@NotNull EventPriority priority, @NotNull Consumer<RespawnContext> handler);
 
     // ========== 命令托管 ==========
 
