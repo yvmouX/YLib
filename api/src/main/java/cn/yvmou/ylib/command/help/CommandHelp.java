@@ -69,6 +69,8 @@ public final class CommandHelp {
     private int pageSize = DEFAULT_PAGE_SIZE;
     private int page = 1;
     private String commandLabel;
+    private String scannedCommandName;
+    private CommandSender viewer;
     private int perLine = 1;
     private String separator = DEFAULT_SEPARATOR;
 
@@ -183,6 +185,15 @@ public final class CommandHelp {
         return this;
     }
 
+    /**
+     * 按发送者权限过滤可见条目：仅保留无权限要求或 {@code sender.hasPermission(...)} 通过的命令，
+     * 自动省略空分组，且渲染时不再重复追加 {@code [permission]} 后缀。
+     */
+    public CommandHelp forSender(@Nullable CommandSender sender) {
+        this.viewer = sender;
+        return this;
+    }
+
     /** 添加一条命令帮助。 */
     public CommandHelp entry(@NotNull String usage, @NotNull String description) {
         return entry(usage, description, null);
@@ -227,16 +238,20 @@ public final class CommandHelp {
                 entries.add(Entry.group(scanned.group()));
             }
         }
+        String scannedName = normalizeCommandLabel(HelpProvider.commandName(commandClass));
+        if (scannedName != null) {
+            scannedCommandName = scannedName;
+        }
         if (commandLabel == null) {
             // 页脚提示要用真实命令名（如 "ptx help 2"），而不是写死的 "help"
-            commandLabel = normalizeCommandLabel(HelpProvider.commandName(commandClass));
+            commandLabel = scannedName;
         }
         return this;
     }
 
-    /** 当前条目数（不含标题与页脚）。 */
+    /** 当前条目数（不含标题与页脚；若调用了 {@link #forSender(CommandSender)} 则仅计可见命令）。 */
     public int size() {
-        return (int) entries.stream().filter(Entry::isCommand).count();
+        return (int) visibleEntries().stream().filter(Entry::isCommand).count();
     }
 
     /** 按当前页大小计算的总页数，至少为 1。 */
@@ -261,24 +276,26 @@ public final class CommandHelp {
             lines.add(color(GROUP_COLOR + subtitle));
         }
 
+        List<Entry> activeEntries = visibleEntries();
         int totalPages = totalPages();
         int currentPage = clampedCurrentPage();
         int from = (currentPage - 1) * pageSize;
-        int to = Math.min(from + pageSize, entries.size());
+        int to = from + pageSize;
 
         // 分组标题不计入分页配额：把范围内的命令及其所属分组一起取出
         String pendingGroup = null;
         StringBuilder row = new StringBuilder();
         // 分组内单独分行：不同分组的命令不应挤在同一行
         int inRow = 0;
-        for (int i = 0; i < entries.size(); i++) {
-            Entry entry = entries.get(i);
+        int commandIndex = 0;
+        for (int i = 0; i < activeEntries.size(); i++) {
+            Entry entry = activeEntries.get(i);
             if (!entry.isCommand()) {
                 pendingGroup = entry.group();
                 continue;
             }
-            int commandIndex = commandIndexOf(i);
-            if (commandIndex < from || commandIndex >= to) {
+            int currentIndex = commandIndex++;
+            if (currentIndex < from || currentIndex >= to) {
                 continue;
             }
             if (pendingGroup != null) {
@@ -397,23 +414,55 @@ public final class CommandHelp {
         return Math.min(page, totalPages());
     }
 
-    /** 第 index 个条目之前（不含）有多少条命令，用于把条目下标换算成命令序号。 */
-    private int commandIndexOf(int index) {
-        int count = 0;
-        for (int i = 0; i < index; i++) {
-            if (entries.get(i).isCommand()) {
-                count++;
-            }
+    private List<Entry> visibleEntries() {
+        if (viewer == null) {
+            return entries;
         }
-        return count;
+        List<Entry> filtered = new ArrayList<Entry>(entries.size());
+        Entry pendingGroup = null;
+        for (int i = 0; i < entries.size(); i++) {
+            Entry entry = entries.get(i);
+            if (!entry.isCommand()) {
+                pendingGroup = entry;
+                continue;
+            }
+            String perm = entry.permission();
+            if (perm != null && !perm.isEmpty() && !viewer.hasPermission(perm)) {
+                continue;
+            }
+            if (pendingGroup != null) {
+                filtered.add(pendingGroup);
+                pendingGroup = null;
+            }
+            filtered.add(entry);
+        }
+        return filtered;
+    }
+
+    private String displayUsage(Entry entry) {
+        String usage = entry.usage();
+        if (usage == null || scannedCommandName == null || commandLabel == null
+                || scannedCommandName.equalsIgnoreCase(commandLabel)) {
+            return usage;
+        }
+        String oldPrefix = "/" + scannedCommandName;
+        if (usage.equalsIgnoreCase(oldPrefix)) {
+            return "/" + commandLabel;
+        }
+        if (usage.length() > oldPrefix.length()
+                && usage.regionMatches(true, 0, oldPrefix, 0, oldPrefix.length())
+                && usage.charAt(oldPrefix.length()) == ' ') {
+            return "/" + commandLabel + usage.substring(oldPrefix.length());
+        }
+        return usage;
     }
 
     private String renderEntry(Entry entry) {
-        StringBuilder builder = new StringBuilder(BULLET).append(entry.usage());
+        StringBuilder builder = new StringBuilder(BULLET).append(displayUsage(entry));
         if (entry.description() != null && !entry.description().isEmpty()) {
             builder.append(' ').append(DESCRIPTION_COLOR).append(entry.description());
         }
-        if (entry.permission() != null && !entry.permission().isEmpty()) {
+        if (viewer == null && entry.permission() != null && !entry.permission().isEmpty()) {
             builder.append(' ').append(PERMISSION_COLOR).append('[').append(entry.permission()).append(']');
         }
         return color(builder.toString());

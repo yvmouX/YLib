@@ -1,14 +1,20 @@
 package cn.yvmou.ylib.command.help;
 
+import cn.yvmou.ylib.command.annotation.Command;
+import cn.yvmou.ylib.command.annotation.SubCommand;
 import net.md_5.bungee.api.chat.BaseComponent;
 import net.md_5.bungee.api.chat.ClickEvent;
+import org.bukkit.command.CommandSender;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class CommandHelpTest {
 
@@ -74,5 +80,69 @@ class CommandHelpTest {
         List<String> noLabelClicks = runCommands(noLabel.footerComponents());
         assertEquals(1, noLabelClicks.size());
         assertEquals("/help 2", noLabelClicks.get(0));
+    }
+
+    @Command(name = "supremeadvancements", aliases = {"supreme", "adv"})
+    static final class SampleAnnotatedCommand {
+
+        @SubCommand(value = "open", description = "Open tree")
+        public void open() {
+        }
+
+        @SubCommand(value = "reload", permission = "supreme.admin", description = "Reload config")
+        public void reload() {
+        }
+
+        @SubCommand(value = "close", hidden = true, description = "Internal close")
+        public void close() {
+        }
+
+        @SubCommand(value = "admin", description = "Admin group")
+        static final class AdminGroup {
+            @SubCommand(value = "reset", permission = "supreme.admin", description = "Reset progress")
+            public void reset() {
+            }
+        }
+
+        @SubCommand(value = "secret", hidden = true, description = "Hidden group")
+        static final class HiddenGroup {
+            @SubCommand(value = "ping", description = "Secret ping")
+            public void ping() {
+            }
+        }
+    }
+
+    @Test
+    void hiddenSubcommandsSkippedAndForSenderFiltersWithLabelRewrite() {
+        CommandSender player = mock(CommandSender.class);
+        when(player.hasPermission("supreme.admin")).thenReturn(false);
+
+        CommandHelp playerHelp = CommandHelp.ofAnnotations("SupremeAdvancements", SampleAnnotatedCommand.class)
+                .commandLabel("supreme")
+                .forSender(player);
+
+        assertEquals(1, playerHelp.size());
+        List<String> playerLines = playerHelp.lines();
+        assertTrue(playerLines.stream().anyMatch(l -> l.contains("/supreme open")));
+        assertFalse(playerLines.stream().anyMatch(l -> l.contains("supremeadvancements")));
+        assertFalse(playerLines.stream().anyMatch(l -> l.contains("reload")));
+        assertFalse(playerLines.stream().anyMatch(l -> l.contains("close")));
+        assertFalse(playerLines.stream().anyMatch(l -> l.contains("Admin group")));
+        assertFalse(playerLines.stream().anyMatch(l -> l.contains("ping")));
+
+        CommandSender admin = mock(CommandSender.class);
+        when(admin.hasPermission("supreme.admin")).thenReturn(true);
+
+        CommandHelp adminHelp = CommandHelp.ofAnnotations("SupremeAdvancements", SampleAnnotatedCommand.class)
+                .commandLabel("supreme")
+                .forSender(admin);
+
+        assertEquals(3, adminHelp.size());
+        List<String> adminLines = adminHelp.lines();
+        assertTrue(adminLines.stream().anyMatch(l -> l.contains("Admin group")));
+        assertTrue(adminLines.stream().anyMatch(l -> l.contains("/supreme admin reset")));
+        assertTrue(adminLines.stream().anyMatch(l -> l.contains("/supreme reload")));
+        assertFalse(adminLines.stream().anyMatch(l -> l.contains("[supreme.admin]")));
+        assertFalse(adminLines.stream().anyMatch(l -> l.contains("close")));
     }
 }

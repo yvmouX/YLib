@@ -25,8 +25,16 @@ public @interface SubCommand {
      * 子命令路径，空格分隔，支持多级字面量（如 "reload config"）与参数占位符（如 {@code "give <player> <item>"}）
      */
     String value();
+    /**
+     * 子命令字面量别名（仅当路径末端节点为字面量时生效），如 {@code aliases = {"ls", "l"}}。
+     */
+    String[] aliases() default {};
     String permission() default "";
     String description() default "";
+    /**
+     * 是否在 {@link cn.yvmou.ylib.command.help.HelpProvider} 自动扫描帮助时隐藏（适用于内部回调命令）。
+     */
+    boolean hidden() default false;
     /**
      * 权限默认值（可选，等价于 plugin.yml 中 permissions 段的 default），
      * 取值 "true"/"false"/"op"/"notop"；非空时 YLib 注册命令时自动向 Bukkit 注册该权限节点。

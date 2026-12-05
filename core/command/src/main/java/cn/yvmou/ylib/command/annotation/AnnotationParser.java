@@ -303,6 +303,9 @@ public class AnnotationParser {
      * 配置节点的通用属性（权限、描述）
      */
     private static void configureNode(CommandNode node, SubCommand annotation) {
+        if (annotation.aliases().length > 0 && node.isLiteral()) {
+            node.aliases(annotation.aliases());
+        }
         if (!annotation.permission().isEmpty()) {
             node.permission(annotation.permission());
         }

@@ -975,4 +975,38 @@ class CommandEnhancementsTest {
         assertFalse(forwardingMap.containsKey("yess:head"));
         verify(player, times(2)).updateCommands();
     }
+
+    @Command(name = "advancements", aliases = {"adv"})
+    static final class AliasedSubcommandExample {
+        String lastAction;
+
+        @SubCommand(value = "list", aliases = {"ls", "l"}, description = "List entries")
+        public void list(CommandSender sender) {
+            lastAction = "list";
+        }
+
+        @SubCommand(value = "internal", hidden = true, description = "Internal callback")
+        public void internal(CommandSender sender) {
+            lastAction = "internal";
+        }
+    }
+
+    @Test
+    void annotationSubcommandAliasesExecuteAndTabComplete() throws Exception {
+        AliasedSubcommandExample cmd = new AliasedSubcommandExample();
+        CommandNode root = AnnotationParser.parse(cmd);
+        CommandDispatcher dispatcher = new CommandDispatcher();
+        CommandSender sender = mock(CommandSender.class);
+
+        dispatcher.execute(root, sender, new String[]{"ls"}, "adv");
+        assertEquals("list", cmd.lastAction);
+
+        dispatcher.execute(root, sender, new String[]{"l"}, "adv");
+        assertEquals("list", cmd.lastAction);
+
+        List<String> completions = dispatcher.tabComplete(root, sender, new String[]{"l"});
+        assertTrue(completions.contains("list"));
+        assertTrue(completions.contains("ls"));
+        assertTrue(completions.contains("l"));
+    }
 }

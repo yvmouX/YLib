@@ -93,20 +93,25 @@ public final class HelpProvider {
     private static void collect(Class<?> clazz, String prefix, List<Entry> entries) {
         for (Class<?> nested : clazz.getDeclaredClasses()) {
             SubCommand groupAnnotation = nested.getAnnotation(SubCommand.class);
-            if (groupAnnotation == null) {
+            if (groupAnnotation == null || groupAnnotation.hidden()) {
+                continue;
+            }
+            List<Entry> nestedEntries = new ArrayList<Entry>();
+            collect(nested, join(prefix, groupAnnotation.value()), nestedEntries);
+            if (nestedEntries.isEmpty()) {
                 continue;
             }
             String groupName = groupAnnotation.description().isEmpty()
                     ? lastSegment(groupAnnotation.value())
                     : groupAnnotation.description();
             entries.add(Entry.group(groupName));
-            collect(nested, join(prefix, groupAnnotation.value()), entries);
+            entries.addAll(nestedEntries);
         }
 
         List<Entry> commands = new ArrayList<Entry>();
         for (Method method : clazz.getDeclaredMethods()) {
             SubCommand sub = method.getAnnotation(SubCommand.class);
-            if (sub == null) {
+            if (sub == null || sub.hidden()) {
                 continue;
             }
             String permission = sub.permission().isEmpty() ? null : sub.permission();
