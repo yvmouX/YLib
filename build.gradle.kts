@@ -32,7 +32,7 @@ configurations.named("api") {
 }
 
 // 注册聚合源码的任务
-val sourcesJar by tasks.registering(Jar::class) {
+val sourcesJar = tasks.register<Jar>("sourcesJar") {
     archiveClassifier.set("sources")
     val sources = subprojects.map { it.sourceSets.main.get().allSource }
     from(sources)
