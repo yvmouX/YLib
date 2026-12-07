@@ -287,6 +287,11 @@ public final class Items {
         return materialSource != null || stackSource != null;
     }
 
+    /** 是否由 {@link #ofStack(java.util.function.Function)} 动态构造成品物品。 */
+    public boolean dynamicStack() {
+        return stackSource != null;
+    }
+
     /**
      * 这一次渲染该用哪个材质：静态材质的格子原样返回，动态材质的格子在这里求值。
      * <p>

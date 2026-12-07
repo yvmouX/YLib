@@ -220,8 +220,8 @@ public final class MenuConfigLoader {
         writeLayout(yaml, template);
 
         for (SymbolState state : symbols.values()) {
-            if (state.isPaged() || state.items() == null || state.items().rawStack() != null) {
-                // 分页符号与成品物品没有可覆盖的外观，写出来只会让人以为改了有用
+            if (!isConfigurableItem(state)) {
+                // 分页符号与成品物品（of(ItemStack) / ofStack）没有可覆盖的外观，写出来只会让人以为改了有用
                 continue;
             }
             // 与「给老文件补键」共用同一段写入逻辑，两处的字段因此不可能漂移
@@ -317,8 +317,8 @@ public final class MenuConfigLoader {
             missing++;
         }
         for (SymbolState state : definition.symbols().values()) {
-            if (state.isPaged() || state.items() == null || state.items().rawStack() != null) {
-                // 分页符号与成品物品没有可覆盖的外观（与生成骨架时的口径一致）
+            if (!isConfigurableItem(state)) {
+                // 分页符号与成品物品（of(ItemStack) / ofStack）没有可覆盖的外观（与生成骨架时的口径一致）
                 continue;
             }
             if (fillMissingItem(yaml, state)) {
@@ -355,13 +355,13 @@ public final class MenuConfigLoader {
             return true;
         }
 
-        // 项在、个别字段缺：只补缺的那些（用户可能是故意删掉 lore 的）
+        // 项在、个别字段缺：只补缺的那些（仅补代码里确实有默认值的字段，避免写入 null 导致每次启动重复补齐）
         boolean modified = false;
-        if (!yaml.contains(base + ".material") && items.material() != null) {
+        if (!items.dynamicMaterial() && items.material() != null && !yaml.contains(base + ".material")) {
             yaml.set(base + ".material", items.material().name());
             modified = true;
         }
-        if (!yaml.contains(base + ".name")) {
+        if (items.name() != null && !yaml.contains(base + ".name")) {
             yaml.set(base + ".name", items.name());
             modified = true;
         }
@@ -375,11 +375,22 @@ public final class MenuConfigLoader {
     /** 把一个符号的默认外观写进 yaml；生成骨架与补键共用。 */
     private static void writeItem(YamlConfiguration yaml, String base, Items items) {
         // 动态材质的格子**不写** material 键：写死一个就等于把它钉住，而那正是代码里想避免的
-        if (!items.dynamicMaterial()) {
-            yaml.set(base + ".material", items.material() == null ? "" : items.material().name());
+        if (!items.dynamicMaterial() && items.material() != null) {
+            yaml.set(base + ".material", items.material().name());
         }
-        yaml.set(base + ".name", items.name());
+        if (items.name() != null) {
+            yaml.set(base + ".name", items.name());
+        }
         yaml.set(base + ".lore", loreOf(items));
+    }
+
+    /** 是否有可通过配置文件覆盖的外观（分页符号、of(ItemStack) 与 ofStack 动态成品物品均不可覆盖）。 */
+    private static boolean isConfigurableItem(SymbolState state) {
+        if (state.isPaged()) {
+            return false;
+        }
+        Items items = state.items();
+        return items != null && items.rawStack() == null && !items.dynamicStack();
     }
 
     /** 空 lore 写成空列表（写入 {@code null} 会让 YAML 里整个键消失）。 */
@@ -399,6 +410,16 @@ public final class MenuConfigLoader {
         if (base.rawStack() != null) {
             MenuLog.warn("items." + key + " 对应的符号是 of(ItemStack) 直接接管的成品物品，"
                     + "配置覆盖不生效（" + path + "）");
+            return;
+        }
+        if (base.dynamicStack()) {
+            boolean hasVisualOverride = section.isString("material")
+                    || section.isString("name")
+                    || (section.isList("lore") && !section.getStringList("lore").isEmpty());
+            if (hasVisualOverride) {
+                MenuLog.warn("items." + key + " 对应的符号是 ofStack(函数) 动态生成的成品物品，"
+                        + "配置里的 material / name / lore 不生效（" + path + "）");
+            }
             return;
         }
 

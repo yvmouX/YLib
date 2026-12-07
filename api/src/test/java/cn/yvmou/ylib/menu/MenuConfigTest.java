@@ -3,6 +3,7 @@ package cn.yvmou.ylib.menu;
 import cn.yvmou.ylib.menu.internal.MenuLog;
 import org.bukkit.Material;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -725,5 +726,142 @@ class MenuConfigTest {
         MenuDefinition after = Menus.reload(plugin, new AnnotatedShop());
         assertEquals(before.key(), after.key(),
                 "定义换了但身份不变，否则玩家会在重载后丢掉页码");
+    }
+
+    // ---------- 动态物品 / 无名静态物品幂等性 ----------
+
+    @MenuConfig(path = "gui/dynamic_items.yml", version = 1)
+    public static final class DynamicItemsMenu implements MenuTemplate {
+
+        @Override
+        public String[] layout() {
+            return new String[]{
+                    "#abcd####",
+                    "####e####"
+            };
+        }
+
+        @Override
+        public void declare(MenuBuilder b) {
+            b.symbol('#', "border").of(Items.filler(Material.GRAY_STAINED_GLASS_PANE));
+            b.symbol('a', "unnamed_static").of(Items.of(Material.PAPER));
+            b.symbol('b', "dynamic_mat_named").of(Items.of(ctx -> Material.GOLD_INGOT).name("&e动态材质"));
+            b.symbol('c', "dynamic_mat_unnamed").of(Items.of(ctx -> Material.IRON_INGOT));
+            b.symbol('d', "dynamic_stack").of(Items.ofStack(ctx -> new ItemStack(Material.DIAMOND)));
+            b.symbol('e', "raw_stack").of(Items.of(new ItemStack(Material.EMERALD)));
+        }
+    }
+
+    @Test
+    @DisplayName("ofStack / 无 name 静态物品 / 动态材质：首次与二次加载均严格幂等，零补齐警告且不重写文件")
+    void dynamicStackUnnamedAndDynamicMaterialAreStrictlyIdempotent(@TempDir Path temp) throws Exception {
+        File folder = temp.toFile();
+        Menus.shutdown();
+        WARNINGS.clear();
+
+        MenuDefinition first = Menus.register(plugin(folder), new DynamicItemsMenu());
+        assertTrue(WARNINGS.isEmpty(), "首次生成并加载不应产生任何补齐或异常警告: " + WARNINGS);
+        assertTrue(first.stateByConfigKey("dynamic_stack").items().dynamicStack());
+
+        File file = new File(folder, "gui/dynamic_items.yml");
+        assertTrue(file.isFile());
+        YamlConfiguration yaml = load(file);
+
+        // ofStack 与 of(ItemStack) 均不写入骨架
+        assertFalse(yaml.contains("items.dynamic_stack"), "ofStack 符号不应写入配置文件");
+        assertFalse(yaml.contains("items.raw_stack"), "of(ItemStack) 符号不应写入配置文件");
+
+        // 无 name 的静态物品仅写 material 与 lore，不写 name
+        assertEquals("PAPER", yaml.getString("items.unnamed_static.material"));
+        assertFalse(yaml.contains("items.unnamed_static.name"));
+        assertTrue(yaml.contains("items.unnamed_static.lore"));
+
+        // 动态材质不写 material，且仅在 name != null 时写 name
+        assertFalse(yaml.contains("items.dynamic_mat_named.material"));
+        assertEquals("&e动态材质", yaml.getString("items.dynamic_mat_named.name"));
+        assertFalse(yaml.contains("items.dynamic_mat_unnamed.material"));
+        assertFalse(yaml.contains("items.dynamic_mat_unnamed.name"));
+        assertTrue(yaml.contains("items.dynamic_mat_unnamed.lore"));
+
+        long firstModified = file.lastModified();
+        byte[] firstBytes = Files.readAllBytes(file.toPath());
+        Thread.sleep(20);
+
+        // 二次加载（模拟服务器重启）：绝不触发补齐、零警告、mtime 与内容完全不变
+        Menus.shutdown();
+        WARNINGS.clear();
+        Menus.register(plugin(folder), new DynamicItemsMenu());
+        assertTrue(WARNINGS.isEmpty(), "二次加载绝不应产生补齐警告: " + WARNINGS);
+        assertEquals(firstModified, file.lastModified(), "幂等文件不应重写磁盘");
+        assertTrue(Arrays.equals(firstBytes, Files.readAllBytes(file.toPath())));
+    }
+
+    @Test
+    @DisplayName("ofStack 符号：用户手写覆盖会告警并保留动态栈；旧版遗留空 lore: [] 静默忽略零告警")
+    void dynamicStackOverrideWarnsWhileLegacyEmptyStubIsSilent(@TempDir Path temp) throws Exception {
+        File folder = temp.toFile();
+        // 1. 模拟旧版 YLib 遗留的空 lore: [] 占位节：零警告、不改写文件、保留 dynamicStack
+        File file = write(folder, "gui/dynamic_items.yml", "version: 1\n"
+                + "layout:\n"
+                + "- '#abcd####'\n"
+                + "- '####e####'\n"
+                + "items:\n"
+                + "  border:\n"
+                + "    material: GRAY_STAINED_GLASS_PANE\n"
+                + "    name: ' '\n"
+                + "    lore: []\n"
+                + "  unnamed_static:\n"
+                + "    material: PAPER\n"
+                + "    lore: []\n"
+                + "  dynamic_mat_named:\n"
+                + "    name: '&e动态材质'\n"
+                + "    lore: []\n"
+                + "  dynamic_mat_unnamed:\n"
+                + "    lore: []\n"
+                + "  dynamic_stack:\n"
+                + "    lore: []\n");
+        long mtimeBefore = file.lastModified();
+        Thread.sleep(20);
+
+        Menus.shutdown();
+        WARNINGS.clear();
+        MenuDefinition legacyDef = Menus.register(plugin(folder), new DynamicItemsMenu());
+        assertTrue(WARNINGS.isEmpty(), "旧版遗留空 lore: [] 占位不应触发补齐或覆盖告警: " + WARNINGS);
+        assertEquals(mtimeBefore, file.lastModified(), "不应再次写回文件");
+        assertTrue(legacyDef.stateByConfigKey("dynamic_stack").items().dynamicStack());
+
+        // 2. 用户显式覆盖 ofStack 的 material / name / lore：清晰告警且不破坏 dynamicStack
+        write(folder, "gui/dynamic_items.yml", "version: 1\n"
+                + "layout:\n"
+                + "- '#abcd####'\n"
+                + "- '####e####'\n"
+                + "items:\n"
+                + "  border:\n"
+                + "    material: GRAY_STAINED_GLASS_PANE\n"
+                + "    name: ' '\n"
+                + "    lore: []\n"
+                + "  unnamed_static:\n"
+                + "    material: PAPER\n"
+                + "    lore: []\n"
+                + "  dynamic_mat_named:\n"
+                + "    name: '&e动态材质'\n"
+                + "    lore: []\n"
+                + "  dynamic_mat_unnamed:\n"
+                + "    lore: []\n"
+                + "  dynamic_stack:\n"
+                + "    material: STONE\n"
+                + "    name: '&c强行覆盖'\n");
+        Menus.shutdown();
+        WARNINGS.clear();
+        MenuDefinition overrideDef = Menus.register(plugin(folder), new DynamicItemsMenu());
+        assertTrue(overrideDef.stateByConfigKey("dynamic_stack").items().dynamicStack(),
+                "覆盖失败后必须保留原 dynamicStack");
+        boolean warned = false;
+        for (String w : WARNINGS) {
+            if (w.contains("dynamic_stack") && w.contains("ofStack")) {
+                warned = true;
+            }
+        }
+        assertTrue(warned, "手写覆盖 ofStack 应当发出明确警告: " + WARNINGS);
     }
 }
