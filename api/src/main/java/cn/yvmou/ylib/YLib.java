@@ -12,6 +12,7 @@ import cn.yvmou.ylib.message.MessageSettings;
 import cn.yvmou.ylib.messaging.CrossServerBus;
 import cn.yvmou.ylib.messaging.CrossServerConfig;
 import cn.yvmou.ylib.module.ModuleManager;
+import cn.yvmou.ylib.permission.PermissionRegistry;
 import cn.yvmou.ylib.scheduler.UniversalScheduler;
 import cn.yvmou.ylib.scheduler.UniversalSchedulerProvider;
 import org.bukkit.plugin.Plugin;
@@ -99,6 +100,12 @@ public class YLib {
             } catch (Throwable ignored) {
             }
         }
+        if (current != null && current.permissionRegistry != null) {
+            try {
+                current.permissionRegistry.unregisterAll();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     // Plugin instance
@@ -115,6 +122,7 @@ public class YLib {
     private volatile CrossServerBus crossServerBus;
     private volatile RespawnService respawnService;
     private volatile BossBarService bossBarService;
+    private volatile PermissionRegistry permissionRegistry;
     private YLibServices services;
 
     private YLib(@NotNull JavaPlugin plugin, @Nullable UniversalScheduler schedulerOverride) throws YLibException {
@@ -380,6 +388,26 @@ public class YLib {
             }
         }
         return service;
+    }
+
+    // ========= 动态权限注册器 =========
+
+    /**
+     * 获取配置驱动的动态权限注册器（支持通配父权限同步与 Folia/Canvas 线程安全重算），按需懒初始化并缓存。
+     */
+    @NotNull
+    public PermissionRegistry getPermissionRegistry() {
+        PermissionRegistry registry = permissionRegistry;
+        if (registry == null) {
+            synchronized (this) {
+                registry = permissionRegistry;
+                if (registry == null) {
+                    registry = new PermissionRegistry(plugin, this::getScheduler);
+                    permissionRegistry = registry;
+                }
+            }
+        }
+        return registry;
     }
 
     /** 获取当前探测到的服务端内核类型。 */
