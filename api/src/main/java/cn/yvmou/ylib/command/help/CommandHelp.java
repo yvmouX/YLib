@@ -12,6 +12,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 
 /**
  * 统一的 help 输出构建器。
@@ -186,8 +187,11 @@ public final class CommandHelp {
     }
 
     /**
-     * 按发送者权限过滤可见条目：仅保留无权限要求或 {@code sender.hasPermission(...)} 通过的命令，
+     * 按发送者权限与条件过滤可见条目：仅保留无限制或通过权限及条件校验的命令，
      * 自动省略空分组，且渲染时不再重复追加 {@code [permission]} 后缀。
+     * <p>
+     * 注：{@link #send(CommandSender)} 默认即按接收者过滤；若需在发送前读取
+     * {@link #lines()} / {@link #size()} / {@link #totalPages()}，可显式调用本方法或带参重载。
      */
     public CommandHelp forSender(@Nullable CommandSender sender) {
         this.viewer = sender;
@@ -196,12 +200,31 @@ public final class CommandHelp {
 
     /** 添加一条命令帮助。 */
     public CommandHelp entry(@NotNull String usage, @NotNull String description) {
-        return entry(usage, description, null);
+        return entry(usage, description, null, null);
     }
 
     /** 添加一条命令帮助，并标注所需权限。 */
     public CommandHelp entry(@NotNull String usage, @NotNull String description, @Nullable String permission) {
-        entries.add(new Entry(null, usage, description, permission));
+        return entry(usage, description, permission, null);
+    }
+
+    /** 添加一条命令帮助，并绑定自定义可见性条件（如多权限 OR 判定）。 */
+    public CommandHelp entry(
+            @NotNull String usage,
+            @NotNull String description,
+            @Nullable Predicate<CommandSender> requirement
+    ) {
+        return entry(usage, description, null, requirement);
+    }
+
+    /** 添加一条命令帮助，同时绑定所需权限与自定义可见性条件。 */
+    public CommandHelp entry(
+            @NotNull String usage,
+            @NotNull String description,
+            @Nullable String permission,
+            @Nullable Predicate<CommandSender> requirement
+    ) {
+        entries.add(Entry.command(usage, description, permission, requirement));
         return this;
     }
 
@@ -211,7 +234,7 @@ public final class CommandHelp {
      * @param name 分组名；传 null 表示回到无分组状态
      */
     public CommandHelp group(@Nullable String name) {
-        entries.add(new Entry(name, null, null, null));
+        entries.add(Entry.group(name));
         return this;
     }
 
@@ -251,12 +274,29 @@ public final class CommandHelp {
 
     /** 当前条目数（不含标题与页脚；若调用了 {@link #forSender(CommandSender)} 则仅计可见命令）。 */
     public int size() {
-        return (int) visibleEntries().stream().filter(Entry::isCommand).count();
+        return size(viewer);
+    }
+
+    /** 针对指定接收者过滤后的命令条目数（传 null 表示不过滤）。 */
+    public int size(@Nullable CommandSender sender) {
+        List<Entry> visible = visibleEntries(sender);
+        int count = 0;
+        for (int i = 0; i < visible.size(); i++) {
+            if (visible.get(i).isCommand()) {
+                count++;
+            }
+        }
+        return count;
     }
 
     /** 按当前页大小计算的总页数，至少为 1。 */
     public int totalPages() {
-        int commands = size();
+        return totalPages(viewer);
+    }
+
+    /** 针对指定接收者过滤后的总页数，至少为 1。 */
+    public int totalPages(@Nullable CommandSender sender) {
+        int commands = size(sender);
         if (commands == 0) {
             return 1;
         }
@@ -269,6 +309,11 @@ public final class CommandHelp {
      * 与 {@link #send(CommandSender)} 共用同一套渲染逻辑，便于单元测试断言输出。
      */
     public List<String> lines() {
+        return lines(viewer);
+    }
+
+    /** 针对指定接收者过滤并渲染为若干行（传 null 表示不过滤）。 */
+    public List<String> lines(@Nullable CommandSender sender) {
         List<String> lines = new ArrayList<String>();
         lines.add(color(RULE + "&6" + title + " " + RULE));
 
@@ -276,9 +321,9 @@ public final class CommandHelp {
             lines.add(color(GROUP_COLOR + subtitle));
         }
 
-        List<Entry> activeEntries = visibleEntries();
-        int totalPages = totalPages();
-        int currentPage = clampedCurrentPage();
+        List<Entry> activeEntries = visibleEntries(sender);
+        int totalPages = totalPages(sender);
+        int currentPage = clampedCurrentPage(totalPages);
         int from = (currentPage - 1) * pageSize;
         int to = from + pageSize;
 
@@ -310,7 +355,7 @@ public final class CommandHelp {
             if (inRow > 0) {
                 row.append(color(separator));
             }
-            row.append(renderEntry(entry));
+            row.append(renderEntry(entry, sender));
             inRow++;
             if (inRow >= perLine) {
                 lines.add(row.toString());
@@ -328,10 +373,16 @@ public final class CommandHelp {
         return lines;
     }
 
-    /** 把帮助发送给指定接收者。 */
+    /**
+     * 把帮助发送给指定接收者。
+     * <p>
+     * 默认自动按 {@code sender} 的权限与条件过滤条目、隐藏空分组并重算分页；
+     * 若之前显式调用过 {@link #forSender(CommandSender)}，则以该观察者为准。
+     */
     public void send(@NotNull CommandSender sender) {
-        List<String> all = lines();
-        boolean hasFooter = totalPages() > 1;
+        CommandSender effectiveViewer = viewer != null ? viewer : sender;
+        List<String> all = lines(effectiveViewer);
+        boolean hasFooter = totalPages(effectiveViewer) > 1;
         int contentEnd = hasFooter ? all.size() - 1 : all.size();
         for (int i = 0; i < contentEnd; i++) {
             sender.sendMessage(all.get(i));
@@ -341,7 +392,7 @@ public final class CommandHelp {
         }
         if (sender instanceof Player) {
             // 玩家收到可点击的翻页按钮；lines() 里的纯文本页脚只服务于控制台与测试断言
-            ((Player) sender).spigot().sendMessage(footerComponents());
+            ((Player) sender).spigot().sendMessage(footerComponents(effectiveViewer));
         } else {
             sender.sendMessage(all.get(all.size() - 1));
         }
@@ -355,8 +406,13 @@ public final class CommandHelp {
      * 悬停说明目标页码；控制台没有「点击」，仍走纯文本页脚。
      */
     public BaseComponent[] footerComponents() {
-        int totalPages = totalPages();
-        int currentPage = clampedCurrentPage();
+        return footerComponents(viewer);
+    }
+
+    /** 针对指定接收者过滤后渲染可点击的页脚。 */
+    public BaseComponent[] footerComponents(@Nullable CommandSender sender) {
+        int totalPages = totalPages(sender);
+        int currentPage = clampedCurrentPage(totalPages);
         TextComponent root = new TextComponent(color("&8第 " + currentPage + '/' + totalPages + " 页"));
         if (currentPage > 1) {
             root.addExtra(pageButton(currentPage - 1, " &8· &e« 上一页", "回到第 " + (currentPage - 1) + " 页"));
@@ -410,12 +466,12 @@ public final class CommandHelp {
     }
 
     /** 当前页码夹到有效范围后的值；正文与页脚共用，避免两处各算一遍。 */
-    private int clampedCurrentPage() {
-        return Math.min(page, totalPages());
+    private int clampedCurrentPage(int totalPages) {
+        return Math.min(page, totalPages);
     }
 
-    private List<Entry> visibleEntries() {
-        if (viewer == null) {
+    private List<Entry> visibleEntries(@Nullable CommandSender target) {
+        if (target == null) {
             return entries;
         }
         List<Entry> filtered = new ArrayList<Entry>(entries.size());
@@ -426,8 +482,7 @@ public final class CommandHelp {
                 pendingGroup = (entry.group() == null || entry.group().isEmpty()) ? null : entry;
                 continue;
             }
-            String perm = entry.permission();
-            if (perm != null && !perm.isEmpty() && !viewer.hasPermission(perm)) {
+            if (!isVisibleTo(entry, target)) {
                 continue;
             }
             if (pendingGroup != null) {
@@ -437,6 +492,15 @@ public final class CommandHelp {
             filtered.add(entry);
         }
         return filtered;
+    }
+
+    private static boolean isVisibleTo(Entry entry, CommandSender target) {
+        String perm = entry.permission();
+        if (perm != null && !perm.isEmpty() && !target.hasPermission(perm)) {
+            return false;
+        }
+        Predicate<CommandSender> requirement = entry.requirement();
+        return requirement == null || requirement.test(target);
     }
 
     private String displayUsage(Entry entry) {
@@ -457,12 +521,12 @@ public final class CommandHelp {
         return usage;
     }
 
-    private String renderEntry(Entry entry) {
+    private String renderEntry(Entry entry, @Nullable CommandSender target) {
         StringBuilder builder = new StringBuilder(BULLET).append(displayUsage(entry));
         if (entry.description() != null && !entry.description().isEmpty()) {
             builder.append(' ').append(DESCRIPTION_COLOR).append(entry.description());
         }
-        if (viewer == null && entry.permission() != null && !entry.permission().isEmpty()) {
+        if (target == null && entry.permission() != null && !entry.permission().isEmpty()) {
             builder.append(' ').append(PERMISSION_COLOR).append('[').append(entry.permission()).append(']');
         }
         return color(builder.toString());
@@ -498,20 +562,37 @@ public final class CommandHelp {
         private final String usage;
         private final String description;
         private final String permission;
+        private final Predicate<CommandSender> requirement;
 
-        private Entry(String group, String usage, String description, String permission) {
+        private Entry(
+                String group,
+                String usage,
+                String description,
+                String permission,
+                Predicate<CommandSender> requirement
+        ) {
             this.group = group;
             this.usage = usage;
             this.description = description;
             this.permission = permission;
+            this.requirement = requirement;
         }
 
         static Entry group(String name) {
-            return new Entry(name, null, null, null);
+            return new Entry(name, null, null, null, null);
         }
 
         static Entry command(String usage, String description, String permission) {
-            return new Entry(null, usage, description, permission);
+            return new Entry(null, usage, description, permission, null);
+        }
+
+        static Entry command(
+                String usage,
+                String description,
+                String permission,
+                Predicate<CommandSender> requirement
+        ) {
+            return new Entry(null, usage, description, permission, requirement);
         }
 
         String group() {
@@ -528,6 +609,10 @@ public final class CommandHelp {
 
         String permission() {
             return permission;
+        }
+
+        Predicate<CommandSender> requirement() {
+            return requirement;
         }
 
         boolean isCommand() {

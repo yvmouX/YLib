@@ -18,7 +18,8 @@ public class CommandDispatcher {
         CommandNode currentNode = root;
         int argIndex = 0;
 
-        // 首先对根节点命令进行权限和需求检查
+        // 首先对根节点命令进行启用、权限和需求检查
+        if (!root.isEnabled()) return;
         if (!validatePermissionAndConditions(sender, root)) return;
 
         // 遍历参数
@@ -127,7 +128,7 @@ public class CommandDispatcher {
         if (args == null || args.length == 0) {
             return Collections.emptyList();
         }
-        if (!root.isEnabled() || !hasPermission(sender, root) || !hasRequirement(sender, root)) {
+        if (!isAccessible(sender, root)) {
             return Collections.emptyList();
         }
 
@@ -141,9 +142,8 @@ public class CommandDispatcher {
 
             // 1. 优先匹配字面量及其别名
             for (CommandNode child : currentNode.getChildren()) {
-                if (!child.isEnabled() || !child.isLiteral()) continue;
-                if (matchesLiteral(child, currentArg)
-                        && hasPermission(sender, child) && hasRequirement(sender, child)) {
+                if (!child.isLiteral()) continue;
+                if (matchesLiteral(child, currentArg) && isAccessible(sender, child)) {
                     currentNode = child;
                     matched = true;
                     break;
@@ -153,8 +153,8 @@ public class CommandDispatcher {
             // 2. 匹配非贪婪参数
             if (!matched) {
                 for (CommandNode child : currentNode.getChildren()) {
-                    if (!child.isEnabled() || !child.isArgument() || child.getArgument().isGreedy()) continue;
-                    if (!hasPermission(sender, child) || !hasRequirement(sender, child)) continue;
+                    if (!child.isArgument() || child.getArgument().isGreedy()) continue;
+                    if (!isAccessible(sender, child)) continue;
                     try {
                         child.getArgument().parse(sender, currentArg);
                         currentNode = child;
@@ -168,8 +168,8 @@ public class CommandDispatcher {
             // 3. 命中贪婪参数：后续所有 token 均属于该参数本身
             if (!matched) {
                 for (CommandNode child : currentNode.getChildren()) {
-                    if (!child.isEnabled() || !child.isArgument() || !child.getArgument().isGreedy()) continue;
-                    if (!hasPermission(sender, child) || !hasRequirement(sender, child)) continue;
+                    if (!child.isArgument() || !child.getArgument().isGreedy()) continue;
+                    if (!isAccessible(sender, child)) continue;
                     Argument<?> greedyArg = child.getArgument();
                     if (!greedyArg.hasSuggestionProvider()) {
                         return Collections.emptyList();
@@ -189,7 +189,7 @@ public class CommandDispatcher {
         CommandContext partialContext = new CommandContext(sender, Collections.emptyMap(), args, "");
 
         for (CommandNode child : currentNode.getChildren()) {
-            if (!child.isEnabled() || !hasPermission(sender, child) || !hasRequirement(sender, child)) continue;
+            if (!isAccessible(sender, child)) continue;
 
             if (child.isLiteral()) {
                 if (child.getLiteral().toLowerCase(Locale.ROOT).startsWith(lowerInput)) {
@@ -267,8 +267,32 @@ public class CommandDispatcher {
         return true;
     }
 
+    /**
+     * 判断指定发送者是否对命令节点具有可见/可执行权限：
+     * 节点必须处于启用状态且通过自身权限与 {@code requirement} 校验；
+     * 若节点本身没有执行器且存在子节点，则至少需要有一个可访问的子节点。
+     */
+    public static boolean isAccessible(CommandSender sender, CommandNode node) {
+        if (node == null || !node.isEnabled()) {
+            return false;
+        }
+        if (!hasPermission(sender, node) || !hasRequirement(sender, node)) {
+            return false;
+        }
+        List<CommandNode> children = node.getChildren();
+        if (node.getExecutor() != null || children.isEmpty()) {
+            return true;
+        }
+        for (CommandNode child : children) {
+            if (isAccessible(sender, child)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // 当node中没有权限配置时，默认返回true
-    private boolean hasPermission(CommandSender sender, CommandNode node) {
+    public static boolean hasPermission(CommandSender sender, CommandNode node) {
         if (node.getPermission() != null && !node.getPermission().isEmpty()) {
             return sender.hasPermission(node.getPermission());
         }
@@ -276,7 +300,7 @@ public class CommandDispatcher {
     }
 
     // 当node中没有需求配置时，默认返回true
-    private boolean hasRequirement(CommandSender sender, CommandNode node) {
+    public static boolean hasRequirement(CommandSender sender, CommandNode node) {
         if (node.getRequirement() != null) {
             return node.getRequirement().test(sender);
         }

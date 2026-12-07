@@ -5,7 +5,9 @@ import cn.yvmou.ylib.command.annotation.SubCommand;
 import net.md_5.bungee.api.chat.BaseComponent;
 import net.md_5.bungee.api.chat.ClickEvent;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -13,7 +15,11 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class CommandHelpTest {
@@ -144,5 +150,86 @@ class CommandHelpTest {
         assertTrue(adminLines.stream().anyMatch(l -> l.contains("/supreme reload")));
         assertFalse(adminLines.stream().anyMatch(l -> l.contains("[supreme.admin]")));
         assertFalse(adminLines.stream().anyMatch(l -> l.contains("close")));
+    }
+
+    @Test
+    void sendFiltersByPermissionAndPredicateDropsEmptyGroupAndRecalculatesPaginationByDefault() {
+        CommandHelp help = CommandHelp.builder("PlayerQuest")
+                .commandLabel("pq")
+                .entry("/pq", "打开任务大厅")
+                .entry("/pq list", "列出任务")
+                .entry("/pq progress", "查看进度")
+                .entry("/pq claim <id>", "领取奖励")
+                .entry("/pq submit", "提交物品")
+                .entry("/pq daily", "每日任务")
+                .entry("/pq pass", "赛季通行证")
+                .group("管理")
+                .entry("/pq editor", "打开 Web 编辑器", "playerquest.admin.editor")
+                .entry("/pq guide-admin", "引导管理",
+                        s -> s.hasPermission("playerquest.guide.admin") || s.hasPermission("kite.manage"))
+                .entry("/pq reload", "重载配置", "playerquest.admin.reload", s -> s.isOp());
+
+        // 未绑定 viewer 的无参视图保留全量条目与 [permission] 后缀
+        assertEquals(10, help.size());
+        assertEquals(2, help.totalPages());
+        assertTrue(help.lines().stream().anyMatch(l -> l.contains("[playerquest.admin.editor]")));
+
+        // 1. 普通玩家调用 send()：无需手动 forSender()，自动过滤全部管理条目、隐藏「管理」分组并重算为 1 页
+        Player normalPlayer = mock(Player.class);
+        Player.Spigot normalSpigot = mock(Player.Spigot.class);
+        when(normalPlayer.spigot()).thenReturn(normalSpigot);
+
+        assertEquals(7, help.size(normalPlayer));
+        assertEquals(1, help.totalPages(normalPlayer));
+        help.send(normalPlayer);
+
+        ArgumentCaptor<String> normalMsgCap = ArgumentCaptor.forClass(String.class);
+        verify(normalPlayer, atLeastOnce()).sendMessage(normalMsgCap.capture());
+        List<String> normalSent = normalMsgCap.getAllValues();
+        assertTrue(normalSent.stream().anyMatch(l -> l.contains("/pq list")));
+        assertFalse(normalSent.stream().anyMatch(l -> l.contains("管理")),
+                "Empty admin group header must be omitted for normal player: " + normalSent);
+        assertFalse(normalSent.stream().anyMatch(l -> l.contains("/pq editor")));
+        assertFalse(normalSent.stream().anyMatch(l -> l.contains("playerquest.admin.editor")));
+        assertFalse(normalSent.stream().anyMatch(l -> l.contains("guide-admin")));
+        assertFalse(normalSent.stream().anyMatch(l -> l.contains("/pq reload")));
+        verify(normalSpigot, never()).sendMessage(any(BaseComponent[].class));
+
+        // 2. 仅持有旧版 kite.manage 权限的管理员：Predicate 命中的条目可见，其余管理条目仍隐藏，合计 8 条恰好 1 页
+        Player kiteAdmin = mock(Player.class);
+        Player.Spigot kiteSpigot = mock(Player.Spigot.class);
+        when(kiteAdmin.spigot()).thenReturn(kiteSpigot);
+        when(kiteAdmin.hasPermission("kite.manage")).thenReturn(true);
+
+        assertEquals(8, help.size(kiteAdmin));
+        assertEquals(1, help.totalPages(kiteAdmin));
+        help.send(kiteAdmin);
+
+        ArgumentCaptor<String> kiteMsgCap = ArgumentCaptor.forClass(String.class);
+        verify(kiteAdmin, atLeastOnce()).sendMessage(kiteMsgCap.capture());
+        List<String> kiteSent = kiteMsgCap.getAllValues();
+        assertTrue(kiteSent.stream().anyMatch(l -> l.contains("管理")));
+        assertTrue(kiteSent.stream().anyMatch(l -> l.contains("/pq guide-admin")));
+        assertFalse(kiteSent.stream().anyMatch(l -> l.contains("/pq editor")));
+        assertFalse(kiteSent.stream().anyMatch(l -> l.contains("/pq reload")));
+        verify(kiteSpigot, never()).sendMessage(any(BaseComponent[].class));
+
+        // 3. 完整管理员（OP + 全权限）：10 条 -> 2 页，下发可点击翻页页脚且无 [permission] 后缀
+        Player fullAdmin = mock(Player.class);
+        Player.Spigot adminSpigot = mock(Player.Spigot.class);
+        when(fullAdmin.spigot()).thenReturn(adminSpigot);
+        when(fullAdmin.isOp()).thenReturn(true);
+        when(fullAdmin.hasPermission("playerquest.admin.editor")).thenReturn(true);
+        when(fullAdmin.hasPermission("playerquest.guide.admin")).thenReturn(true);
+        when(fullAdmin.hasPermission("playerquest.admin.reload")).thenReturn(true);
+
+        assertEquals(10, help.size(fullAdmin));
+        assertEquals(2, help.totalPages(fullAdmin));
+        help.send(fullAdmin);
+
+        ArgumentCaptor<BaseComponent[]> footerCap = ArgumentCaptor.forClass(BaseComponent[].class);
+        verify(adminSpigot, atLeastOnce()).sendMessage(footerCap.capture());
+        assertEquals(1, runCommands(footerCap.getValue()).size());
+        assertEquals("/pq help 2", runCommands(footerCap.getValue()).get(0));
     }
 }

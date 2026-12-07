@@ -17,9 +17,17 @@ import org.bukkit.command.CommandMap;
 import org.bukkit.command.PluginIdentifiableCommand;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.Player;
+import org.bukkit.event.Event;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.HandlerList;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerCommandSendEvent;
 import org.bukkit.permissions.Permission;
 import org.bukkit.permissions.PermissionDefault;
+import org.bukkit.plugin.EventExecutor;
 import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.PluginManager;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -41,8 +49,107 @@ import java.util.Set;
 
 public class CommandManagerImpl implements CommandManager {
     private static final String PAPER_COMMANDS_CLASS = "io.papermc.paper.command.brigadier.PaperCommands";
+    private static final String PAPER_SEND_COMMANDS_EVENT_CLASS =
+            "com.destroystokyo.paper.event.brigadier.AsyncPlayerSendCommandsEvent";
     private static final String BRIGADIER_DISPATCHER_CLASS = "com.mojang.brigadier.CommandDispatcher";
+    private static final String BRIGADIER_LITERAL_BUILDER_CLASS = "com.mojang.brigadier.builder.LiteralArgumentBuilder";
+    private static final String BRIGADIER_COMMAND_NODE_CLASS = "com.mojang.brigadier.tree.CommandNode";
+    private static final String BRIGADIER_COMMAND_CLASS = "com.mojang.brigadier.Command";
     private static final String[] BRIGADIER_NODE_MAP_FIELDS = {"children", "literals", "arguments"};
+
+    interface BrigadierNodeFactory {
+        boolean isAvailable();
+
+        @Nullable
+        Object createLiteral(@NotNull String name, @Nullable Object command);
+
+        boolean addChild(@NotNull Object parent, @NotNull Object child);
+    }
+
+    private static final class ReflectiveBrigadierNodeFactory implements BrigadierNodeFactory {
+        static final ReflectiveBrigadierNodeFactory INSTANCE = new ReflectiveBrigadierNodeFactory();
+
+        private volatile boolean initialized;
+        private boolean available;
+        private Method literalMethod;
+        private Method executesMethod;
+        private Method buildMethod;
+        private Method addChildMethod;
+        private Class<?> commandNodeClass;
+        private Class<?> commandClass;
+
+        private void ensureInitialized() {
+            if (initialized) {
+                return;
+            }
+            synchronized (this) {
+                if (initialized) {
+                    return;
+                }
+                try {
+                    Class<?> builderClass = Class.forName(BRIGADIER_LITERAL_BUILDER_CLASS);
+                    Class<?> nodeClass = Class.forName(BRIGADIER_COMMAND_NODE_CLASS);
+                    Class<?> cmdClass = Class.forName(BRIGADIER_COMMAND_CLASS);
+                    this.literalMethod = builderClass.getMethod("literal", String.class);
+                    this.executesMethod = builderClass.getMethod("executes", cmdClass);
+                    this.buildMethod = builderClass.getMethod("build");
+                    this.addChildMethod = nodeClass.getMethod("addChild", nodeClass);
+                    this.commandNodeClass = nodeClass;
+                    this.commandClass = cmdClass;
+                    this.available = true;
+                } catch (Throwable ignored) {
+                    this.available = false;
+                } finally {
+                    this.initialized = true;
+                }
+            }
+        }
+
+        @Override
+        public boolean isAvailable() {
+            ensureInitialized();
+            return available;
+        }
+
+        @Override
+        @Nullable
+        public Object createLiteral(@NotNull String name, @Nullable Object command) {
+            ensureInitialized();
+            if (!available) {
+                return null;
+            }
+            try {
+                Object builder = literalMethod.invoke(null, name);
+                if (command != null && commandClass.isInstance(command)) {
+                    executesMethod.invoke(builder, command);
+                }
+                return buildMethod.invoke(builder);
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+
+        @Override
+        public boolean addChild(@NotNull Object parent, @NotNull Object child) {
+            ensureInitialized();
+            if (!available || !commandNodeClass.isInstance(parent) || !commandNodeClass.isInstance(child)) {
+                return false;
+            }
+            try {
+                addChildMethod.invoke(parent, child);
+                return true;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+    }
+
+    private final class VisibilityListener implements Listener {
+        @EventHandler(priority = EventPriority.HIGH)
+        public void onPlayerCommandSend(PlayerCommandSendEvent event) {
+            filterPlayerCommandSend(event.getPlayer(), event.getCommands());
+        }
+    }
 
     private static final class RegisteredCommand {
         final WrappedCommand wrapped;
@@ -68,6 +175,8 @@ public class CommandManagerImpl implements CommandManager {
     private final Server serverOverride;
     @Nullable
     private final UniversalScheduler schedulerOverride;
+    @NotNull
+    private final BrigadierNodeFactory brigadierNodeFactory;
 
     // 核心组件
     private final CommandConfigFile configFile;
@@ -79,13 +188,15 @@ public class CommandManagerImpl implements CommandManager {
     // 存储已注册的命令节点（小写主名称 -> 根节点）与实际挂到 CommandMap 的注册记录
     private final Map<String, CommandNode> registeredCommands = new LinkedHashMap<String, CommandNode>();
     private final Map<String, RegisteredCommand> bukkitCommands = new LinkedHashMap<String, RegisteredCommand>();
+    @Nullable
+    private Listener visibilityListener;
 
     public CommandManagerImpl(Plugin plugin, Logger logger) {
-        this(plugin, logger, null, null, null);
+        this(plugin, logger, null, null, null, null);
     }
 
     CommandManagerImpl(Plugin plugin, Logger logger, @Nullable CommandMap commandMapOverride) {
-        this(plugin, logger, commandMapOverride, null, null);
+        this(plugin, logger, commandMapOverride, null, null, null);
     }
 
     CommandManagerImpl(
@@ -95,11 +206,25 @@ public class CommandManagerImpl implements CommandManager {
             @Nullable Server serverOverride,
             @Nullable UniversalScheduler schedulerOverride
     ) {
+        this(plugin, logger, commandMapOverride, serverOverride, schedulerOverride, null);
+    }
+
+    CommandManagerImpl(
+            Plugin plugin,
+            Logger logger,
+            @Nullable CommandMap commandMapOverride,
+            @Nullable Server serverOverride,
+            @Nullable UniversalScheduler schedulerOverride,
+            @Nullable BrigadierNodeFactory brigadierNodeFactoryOverride
+    ) {
         this.plugin = plugin;
         this.logger = logger;
         this.commandMapOverride = commandMapOverride;
         this.serverOverride = serverOverride;
         this.schedulerOverride = schedulerOverride;
+        this.brigadierNodeFactory = brigadierNodeFactoryOverride != null
+                ? brigadierNodeFactoryOverride
+                : ReflectiveBrigadierNodeFactory.INSTANCE;
 
         this.configFile = new CommandConfigFile(plugin, logger);
         this.configLoader = new CommandConfigLoader();
@@ -142,6 +267,7 @@ public class CommandManagerImpl implements CommandManager {
 
     @Override
     public synchronized void unregisterAll() {
+        unregisterVisibilityListener();
         if (registeredCommands.isEmpty() && bukkitCommands.isEmpty()) {
             return;
         }
@@ -355,6 +481,7 @@ public class CommandManagerImpl implements CommandManager {
             }
 
             bukkitCommands.put(key, new RegisteredCommand(wrappedCommand, candidateLabels, overriddenCommands));
+            ensureVisibilityListenerRegistered();
             return true;
         } catch (Exception e) {
             logger.error(e, "Error registering command '{}': {}", key, e.getMessage());
@@ -780,10 +907,14 @@ public class CommandManagerImpl implements CommandManager {
             return;
         }
 
+        removeBrigadierChildByLabel(rootNode, label);
+    }
+
+    private void removeBrigadierChildByLabel(@NotNull Object parentNode, @NotNull String label) {
         // 1. 优先调用 Paper/Canvas 的 CommandNode#removeCommand(String)
         try {
-            Method removeMethod = rootNode.getClass().getMethod("removeCommand", String.class);
-            removeMethod.invoke(rootNode, label);
+            Method removeMethod = parentNode.getClass().getMethod("removeCommand", String.class);
+            removeMethod.invoke(parentNode, label);
         } catch (NoSuchMethodException ignored) {
             // 原生 Brigadier（Spigot/旧版）无 removeCommand，继续走字段清理
         } catch (Throwable ex) {
@@ -792,7 +923,7 @@ public class CommandManagerImpl implements CommandManager {
 
         // 2. 兜底清理 children / literals / arguments 三个映射表，彻底消除残留节点
         for (String fieldName : BRIGADIER_NODE_MAP_FIELDS) {
-            Map<?, ?> map = getFieldMap(rootNode, fieldName);
+            Map<?, ?> map = getFieldMap(parentNode, fieldName);
             if (map != null && map.containsKey(label)) {
                 try {
                     map.remove(label);
@@ -802,6 +933,323 @@ public class CommandManagerImpl implements CommandManager {
                 }
             }
         }
+    }
+
+    private void ensureVisibilityListenerRegistered() {
+        if (visibilityListener != null) {
+            return;
+        }
+        Server server = resolveServer();
+        if (server == null || plugin == null || !plugin.isEnabled()) {
+            return;
+        }
+        PluginManager pluginManager = server.getPluginManager();
+        if (pluginManager == null) {
+            return;
+        }
+        VisibilityListener listener = new VisibilityListener();
+        try {
+            pluginManager.registerEvents(listener, plugin);
+            registerPaperBrigadierListener(pluginManager, listener);
+            this.visibilityListener = listener;
+        } catch (Throwable ex) {
+            logger.debug("注册按玩家过滤命令树监听器失败: {}", describeThrowable(ex));
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void registerPaperBrigadierListener(@NotNull PluginManager pluginManager, @NotNull Listener listener) {
+        try {
+            final Class<?> rawEventClass = Class.forName(PAPER_SEND_COMMANDS_EVENT_CLASS);
+            if (!Event.class.isAssignableFrom(rawEventClass)) {
+                return;
+            }
+            Class<? extends Event> eventClass = (Class<? extends Event>) rawEventClass;
+            EventExecutor executor = new EventExecutor() {
+                @Override
+                public void execute(@NotNull Listener ignored, @NotNull Event event) {
+                    if (rawEventClass.isInstance(event)) {
+                        handlePaperSendCommandsEvent(event);
+                    }
+                }
+            };
+            pluginManager.registerEvent(eventClass, listener, EventPriority.HIGH, executor, plugin, false);
+        } catch (ClassNotFoundException ignored) {
+            // 纯 Spigot 环境无 AsyncPlayerSendCommandsEvent，退回 PlayerCommandSendEvent + tabComplete
+        } catch (Throwable ex) {
+            logger.debug("注册 Paper AsyncPlayerSendCommandsEvent 监听失败，将退回 PlayerCommandSendEvent: {}",
+                    describeThrowable(ex));
+        }
+    }
+
+    private void unregisterVisibilityListener() {
+        Listener listener = this.visibilityListener;
+        if (listener == null) {
+            return;
+        }
+        this.visibilityListener = null;
+        try {
+            HandlerList.unregisterAll(listener);
+        } catch (Throwable ex) {
+            logger.debug("注销按玩家过滤命令树监听器失败: {}", describeThrowable(ex));
+        }
+    }
+
+    /**
+     * 过滤 Bukkit {@link PlayerCommandSendEvent} 的顶层命令列表：
+     * 玩家无权访问的托管命令及其别名不会下发注册到该玩家客户端。
+     */
+    void filterPlayerCommandSend(@NotNull Player player, @NotNull Collection<String> commands) {
+        if (commands.isEmpty()) {
+            return;
+        }
+        List<RegisteredCommand> snapshot;
+        synchronized (this) {
+            if (bukkitCommands.isEmpty()) {
+                return;
+            }
+            snapshot = new ArrayList<RegisteredCommand>(bukkitCommands.values());
+        }
+        CommandMap commandMap = getCommandMap();
+        Map<String, Command> knownCommands = commandMap != null ? getKnownCommands(commandMap) : null;
+        for (RegisteredCommand record : snapshot) {
+            if (record.wrapped.testPermissionSilent(player)) {
+                continue;
+            }
+            for (String label : record.candidateLabels) {
+                if (!commands.contains(label)) {
+                    continue;
+                }
+                if (isLabelOwnedBy(label, record.wrapped, knownCommands)) {
+                    commands.remove(label);
+                }
+            }
+        }
+    }
+
+    private void handlePaperSendCommandsEvent(@NotNull Event event) {
+        // 遵循 Paper 官方建议：忽略异步阶段，仅在同步阶段执行，确保权限/Predicate 与 CommandMap 访问安全且只执行一次
+        if (event.isAsynchronous()) {
+            return;
+        }
+        try {
+            Object playerObj = invokeZeroArgMethod(event, "getPlayer");
+            Object rootNode = invokeZeroArgMethod(event, "getCommandNode");
+            if (playerObj instanceof Player && rootNode != null) {
+                filterBrigadierRoot((Player) playerObj, rootNode);
+            }
+        } catch (Throwable ex) {
+            logger.debug("过滤 Paper Brigadier 玩家命令树失败: {}", describeThrowable(ex));
+        }
+    }
+
+    /**
+     * 过滤 Paper / Folia / Canvas 下发给单个玩家的 Brigadier {@code RootCommandNode}：
+     * <ul>
+     *   <li>玩家无权使用根命令时，直接从该玩家的 Brigadier 根节点移除主命令及所有别名；</li>
+     *   <li>玩家有权使用根命令时，把该玩家的命令子节点投影/裁剪为仅含其有权限访问的子命令树。</li>
+     * </ul>
+     */
+    void filterBrigadierRoot(@NotNull Player player, @NotNull Object brigadierRoot) {
+        List<RegisteredCommand> snapshot;
+        synchronized (this) {
+            if (bukkitCommands.isEmpty()) {
+                return;
+            }
+            snapshot = new ArrayList<RegisteredCommand>(bukkitCommands.values());
+        }
+        CommandMap commandMap = getCommandMap();
+        Map<String, Command> knownCommands = commandMap != null ? getKnownCommands(commandMap) : null;
+        for (RegisteredCommand record : snapshot) {
+            boolean rootAccessible = record.wrapped.testPermissionSilent(player);
+            for (String label : record.candidateLabels) {
+                Object brigChild = invokeOneArgMethod(brigadierRoot, "getChild", String.class, label);
+                if (brigChild == null) {
+                    continue;
+                }
+                Command brigOwner = extractBukkitCommandFromBrigadierNode(brigChild);
+                if (brigOwner != null && brigOwner != record.wrapped) {
+                    continue;
+                }
+                if (knownCommands != null) {
+                    if (safeGet(knownCommands, label) != record.wrapped) {
+                        continue;
+                    }
+                } else if (brigOwner != record.wrapped) {
+                    continue;
+                }
+
+                if (!rootAccessible) {
+                    removeBrigadierChildByLabel(brigadierRoot, label);
+                    continue;
+                }
+                if (invokeZeroArgMethod(brigChild, "getRedirect") != null) {
+                    continue;
+                }
+                filterOrProjectBrigadierSubcommands(player, record.wrapped.getRootNode(), brigChild);
+            }
+        }
+    }
+
+    private void filterOrProjectBrigadierSubcommands(
+            @NotNull Player player,
+            @NotNull CommandNode ylibNode,
+            @NotNull Object brigNode
+    ) {
+        Map<?, ?> literals = getFieldMap(brigNode, "literals");
+        Map<?, ?> arguments = getFieldMap(brigNode, "arguments");
+
+        // 形态 1：Bukkit 默认 Brigadier 包装节点（无字面量子节点，仅挂单一贪婪 args 参数节点）
+        if ((literals == null || literals.isEmpty()) && arguments != null && arguments.size() == 1) {
+            if (!hasAnyLiteralChild(ylibNode) || !brigadierNodeFactory.isAvailable()) {
+                return;
+            }
+            Object fallbackArgsNode = arguments.values().iterator().next();
+            Object dummyCommand = invokeZeroArgMethod(brigNode, "getCommand");
+            if (dummyCommand == null) {
+                dummyCommand = invokeZeroArgMethod(fallbackArgsNode, "getCommand");
+            }
+            try {
+                clearBrigadierNodeChildren(brigNode);
+                populateBrigadierSubcommands(player, ylibNode, brigNode, fallbackArgsNode, dummyCommand);
+            } catch (Throwable ex) {
+                logger.debug("投影玩家 '{}' 命令 '{}' Brigadier 子命令树失败，回退默认 args 节点: {}",
+                        player.getName(), ylibNode.getLiteral(), describeThrowable(ex));
+                clearBrigadierNodeChildren(brigNode);
+                brigadierNodeFactory.addChild(brigNode, fallbackArgsNode);
+            }
+            return;
+        }
+
+        // 形态 2：已包含字面量子节点的 Brigadier 树（直接按权限与 requirement 递归裁剪）
+        if (literals != null && !literals.isEmpty()) {
+            Map<String, CommandNode> ylibLiterals = indexLiteralChildren(ylibNode);
+            List<Object> literalKeys = new ArrayList<Object>(literals.keySet());
+            for (Object rawKey : literalKeys) {
+                if (!(rawKey instanceof String)) {
+                    continue;
+                }
+                String childName = (String) rawKey;
+                CommandNode ylibChild = ylibLiterals.get(normalizeKey(childName));
+                if (ylibChild == null) {
+                    continue;
+                }
+                if (!CommandDispatcher.isAccessible(player, ylibChild)) {
+                    removeBrigadierChildByLabel(brigNode, childName);
+                } else {
+                    Object nestedBrigChild = literals.get(childName);
+                    if (nestedBrigChild != null) {
+                        filterOrProjectBrigadierSubcommands(player, ylibChild, nestedBrigChild);
+                    }
+                }
+            }
+        }
+    }
+
+    private void populateBrigadierSubcommands(
+            @NotNull Player player,
+            @NotNull CommandNode ylibNode,
+            @NotNull Object targetBrigNode,
+            @Nullable Object fallbackArgsNode,
+            @Nullable Object dummyCommand
+    ) {
+        boolean hasAccessibleArgChild = false;
+        Set<String> emittedLiterals = new HashSet<String>();
+        for (CommandNode child : ylibNode.getChildren()) {
+            if (!CommandDispatcher.isAccessible(player, child)) {
+                continue;
+            }
+            if (child.isArgument()) {
+                hasAccessibleArgChild = true;
+                continue;
+            }
+            if (!child.isLiteral()) {
+                continue;
+            }
+            Object childCommand = child.getExecutor() != null ? dummyCommand : null;
+            for (String name : collectLiteralNames(child)) {
+                String lower = normalizeKey(name);
+                if (lower.isEmpty() || !emittedLiterals.add(lower)) {
+                    continue;
+                }
+                Object childBrigNode = brigadierNodeFactory.createLiteral(name, childCommand);
+                if (childBrigNode == null) {
+                    continue;
+                }
+                populateBrigadierSubcommands(player, child, childBrigNode, fallbackArgsNode, dummyCommand);
+                brigadierNodeFactory.addChild(targetBrigNode, childBrigNode);
+            }
+        }
+        if (hasAccessibleArgChild && fallbackArgsNode != null) {
+            Object argsNameObj = invokeZeroArgMethod(fallbackArgsNode, "getName");
+            String argsName = argsNameObj instanceof String ? (String) argsNameObj : null;
+            if (argsName == null || invokeOneArgMethod(targetBrigNode, "getChild", String.class, argsName) == null) {
+                brigadierNodeFactory.addChild(targetBrigNode, fallbackArgsNode);
+            }
+        }
+    }
+
+    private void clearBrigadierNodeChildren(@NotNull Object node) {
+        for (String fieldName : BRIGADIER_NODE_MAP_FIELDS) {
+            Map<?, ?> map = getFieldMap(node, fieldName);
+            if (map != null) {
+                map.clear();
+            }
+        }
+    }
+
+    private boolean isLabelOwnedBy(
+            @NotNull String label,
+            @NotNull WrappedCommand wrapped,
+            @Nullable Map<String, Command> knownCommands
+    ) {
+        if (knownCommands == null) {
+            return true;
+        }
+        return safeGet(knownCommands, label) == wrapped;
+    }
+
+    private static boolean hasAnyLiteralChild(@NotNull CommandNode node) {
+        for (CommandNode child : node.getChildren()) {
+            if (child.isLiteral()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @NotNull
+    private static List<String> collectLiteralNames(@NotNull CommandNode literalNode) {
+        List<String> names = new ArrayList<String>();
+        if (literalNode.getLiteral() != null && !literalNode.getLiteral().trim().isEmpty()) {
+            names.add(literalNode.getLiteral().trim());
+        }
+        List<String> aliases = literalNode.getAliases();
+        if (aliases != null) {
+            for (String alias : aliases) {
+                if (alias != null && !alias.trim().isEmpty()) {
+                    names.add(alias.trim());
+                }
+            }
+        }
+        return names;
+    }
+
+    @NotNull
+    private static Map<String, CommandNode> indexLiteralChildren(@NotNull CommandNode node) {
+        Map<String, CommandNode> map = new HashMap<String, CommandNode>();
+        for (CommandNode child : node.getChildren()) {
+            if (!child.isLiteral()) {
+                continue;
+            }
+            for (String name : collectLiteralNames(child)) {
+                String lower = normalizeKey(name);
+                if (!lower.isEmpty() && !map.containsKey(lower)) {
+                    map.put(lower, child);
+                }
+            }
+        }
+        return map;
     }
 
     private boolean hasKeyInBrigadierMaps(@NotNull Object rootNode, @NotNull String label) {

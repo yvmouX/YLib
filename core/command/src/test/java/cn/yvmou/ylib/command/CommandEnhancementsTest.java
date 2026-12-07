@@ -40,6 +40,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -1008,5 +1009,275 @@ class CommandEnhancementsTest {
         assertTrue(completions.contains("list"));
         assertTrue(completions.contains("ls"));
         assertTrue(completions.contains("l"));
+    }
+
+    /** 模拟 Brigadier 节点，用于单元测试 Shape 1（贪婪 args 投影）与 Shape 2（字面量裁剪）。 */
+    static final class FakeBrigNode {
+        final String name;
+        final Object command;
+        final boolean argument;
+        final Map<String, FakeBrigNode> children = new LinkedHashMap<String, FakeBrigNode>();
+        final Map<String, FakeBrigNode> literals = new LinkedHashMap<String, FakeBrigNode>();
+        final Map<String, FakeBrigNode> arguments = new LinkedHashMap<String, FakeBrigNode>();
+
+        FakeBrigNode(String name, Object command, boolean argument) {
+            this.name = name;
+            this.command = command;
+            this.argument = argument;
+        }
+
+        public String getName() {
+            return name;
+        }
+
+        public Object getCommand() {
+            return command;
+        }
+
+        public Object getRedirect() {
+            return null;
+        }
+
+        public FakeBrigNode getChild(String key) {
+            return children.get(key);
+        }
+
+        public void addChild(FakeBrigNode child) {
+            children.put(child.name, child);
+            if (child.argument) {
+                arguments.put(child.name, child);
+            } else {
+                literals.put(child.name, child);
+            }
+        }
+
+        public void removeCommand(String key) {
+            children.remove(key);
+            literals.remove(key);
+            arguments.remove(key);
+        }
+    }
+
+    static final class FakeBrigNodeFactory implements CommandManagerImpl.BrigadierNodeFactory {
+        @Override
+        public boolean isAvailable() {
+            return true;
+        }
+
+        @Override
+        public Object createLiteral(String name, Object command) {
+            return new FakeBrigNode(name, command, false);
+        }
+
+        @Override
+        public boolean addChild(Object parent, Object child) {
+            if (parent instanceof FakeBrigNode && child instanceof FakeBrigNode) {
+                ((FakeBrigNode) parent).addChild((FakeBrigNode) child);
+                return true;
+            }
+            return false;
+        }
+    }
+
+    @Test
+    void wrappedCommandTestPermissionSilentChecksPermissionRequirementEnabledAndChildren() {
+        CommandDispatcher dispatcher = new CommandDispatcher();
+        Logger logger = mock(Logger.class);
+
+        // 1. 仅 requirement（无字符串 permission）
+        CommandNode reqRoot = CommandNode.literal("guideadmin")
+                .requires(s -> s.hasPermission("kite.manage"))
+                .executes((s, ctx) -> {});
+        WrappedCommand reqWrapped = new WrappedCommand("guideadmin", reqRoot, dispatcher, logger);
+
+        Player normalPlayer = mock(Player.class);
+        Player kiteAdmin = mock(Player.class);
+        when(kiteAdmin.hasPermission("kite.manage")).thenReturn(true);
+
+        assertFalse(reqWrapped.testPermissionSilent(normalPlayer));
+        assertTrue(reqWrapped.tabComplete(normalPlayer, "guideadmin", new String[]{""}).isEmpty());
+        assertTrue(reqWrapped.testPermissionSilent(kiteAdmin));
+
+        // 2. 无根权限且无根执行器，仅含需要权限的子命令：无任何可达子命令时根命令也不可见
+        CommandNode groupOnlyRoot = CommandNode.literal("pqadmin")
+                .then(CommandNode.literal("editor")
+                        .permission("playerquest.admin.editor")
+                        .executes((s, ctx) -> {}))
+                .then(CommandNode.literal("reload")
+                        .permission("playerquest.admin.reload")
+                        .executes((s, ctx) -> {}));
+        WrappedCommand groupWrapped = new WrappedCommand("pqadmin", groupOnlyRoot, dispatcher, logger);
+
+        Player editorAdmin = mock(Player.class);
+        when(editorAdmin.hasPermission("playerquest.admin.editor")).thenReturn(true);
+
+        assertFalse(groupWrapped.testPermissionSilent(normalPlayer));
+        assertTrue(groupWrapped.testPermissionSilent(editorAdmin));
+        assertEquals(Collections.singletonList("editor"),
+                groupWrapped.tabComplete(editorAdmin, "pqadmin", new String[]{""}));
+
+        // 3. 节点被禁用时不可见且不可执行
+        reqRoot.enabled(false);
+        assertFalse(reqWrapped.testPermissionSilent(kiteAdmin));
+        assertFalse(reqWrapped.execute(kiteAdmin, "guideadmin", new String[0]));
+        assertTrue(reqWrapped.tabComplete(kiteAdmin, "guideadmin", new String[]{""}).isEmpty());
+    }
+
+    @Test
+    void playerCommandSendEventFiltersUnauthorizedCommandsAndPreservesForeignCommands() {
+        Server server = mock(Server.class);
+        PluginManager pluginManager = mock(PluginManager.class);
+        when(server.getPluginManager()).thenReturn(pluginManager);
+
+        TestCommandMap commandMap = new TestCommandMap(server);
+        Plugin plugin = mock(Plugin.class);
+        when(plugin.getName()).thenReturn("PlayerQuest");
+        when(plugin.getDataFolder()).thenReturn(tempDir.toFile());
+        when(plugin.isEnabled()).thenReturn(true);
+        Logger logger = mock(Logger.class);
+
+        org.bukkit.command.Command foreignSpawn = new org.bukkit.command.Command("spawn") {
+            @Override
+            public boolean execute(CommandSender sender, String label, String[] args) {
+                return true;
+            }
+        };
+        commandMap.register("HuskHomes", foreignSpawn);
+
+        CommandManagerImpl manager = new CommandManagerImpl(plugin, logger, commandMap, server, null);
+        manager.register(CommandNode.literal("playerquest")
+                .aliases("pq")
+                .permission("playerquest.use")
+                .executes((s, ctx) -> {}));
+        manager.register(CommandNode.literal("pqadmin")
+                .then(CommandNode.literal("editor")
+                        .permission("playerquest.admin.editor")
+                        .executes((s, ctx) -> {})));
+
+        verify(pluginManager, times(1)).registerEvents(any(), eq(plugin));
+
+        // 拥有 playerquest.use 但无管理权限的玩家：保留 pq，隐藏 pqadmin，不动 spawn
+        Player normalPlayer = mock(Player.class);
+        when(normalPlayer.hasPermission("playerquest.use")).thenReturn(true);
+        Set<String> normalCommands = new LinkedHashSet<String>(Arrays.asList(
+                "spawn", "playerquest", "pq", "playerquest:playerquest", "playerquest:pq",
+                "pqadmin", "playerquest:pqadmin"
+        ));
+        manager.filterPlayerCommandSend(normalPlayer, normalCommands);
+        assertTrue(normalCommands.contains("spawn"));
+        assertTrue(normalCommands.contains("playerquest"));
+        assertTrue(normalCommands.contains("pq"));
+        assertFalse(normalCommands.contains("pqadmin"));
+        assertFalse(normalCommands.contains("playerquest:pqadmin"));
+
+        // 连 playerquest.use 也被剥夺的玩家：pq 与 pqadmin 全部隐藏，foreign spawn 保持不变
+        Player revokedPlayer = mock(Player.class);
+        Set<String> revokedCommands = new LinkedHashSet<String>(Arrays.asList(
+                "spawn", "playerquest", "pq", "playerquest:playerquest", "playerquest:pq",
+                "pqadmin", "playerquest:pqadmin"
+        ));
+        manager.filterPlayerCommandSend(revokedPlayer, revokedCommands);
+        assertEquals(Collections.singleton("spawn"), revokedCommands);
+    }
+
+    @Test
+    void brigadierFilteringProjectsPermittedSubcommandsAndPrunesUnauthorizedNodes() {
+        Server server = mock(Server.class);
+        TestCommandMap commandMap = new TestCommandMap(server);
+        Plugin plugin = mock(Plugin.class);
+        when(plugin.getName()).thenReturn("PlayerQuest");
+        when(plugin.getDataFolder()).thenReturn(tempDir.toFile());
+        when(plugin.isEnabled()).thenReturn(true);
+        Logger logger = mock(Logger.class);
+
+        CommandManagerImpl manager = new CommandManagerImpl(
+                plugin, logger, commandMap, server, null, new FakeBrigNodeFactory()
+        );
+        manager.register(CommandNode.literal("playerquest")
+                .aliases("pq")
+                .permission("playerquest.use")
+                .executes((s, ctx) -> {})
+                .then(CommandNode.literal("list")
+                        .executes((s, ctx) -> {})
+                        .then(CommandNode.argument(Argument.string("category").optional())
+                                .executes((s, ctx) -> {})))
+                .then(CommandNode.literal("daily")
+                        .executes((s, ctx) -> {}))
+                .then(CommandNode.literal("stop")
+                        .aliases("skip")
+                        .executes((s, ctx) -> {}))
+                .then(CommandNode.literal("editor")
+                        .permission("playerquest.admin.editor")
+                        .executes((s, ctx) -> {}))
+                .then(CommandNode.literal("area")
+                        .permission("playerquest.admin.area")
+                        .then(CommandNode.literal("list").executes((s, ctx) -> {}))
+                        .then(CommandNode.literal("delete")
+                                .then(CommandNode.argument(Argument.string("id")).executes((s, ctx) -> {})))));
+
+        Object dummyCmd = new Object();
+
+        // 1. Shape 1（Bukkit 默认单 args 节点）：普通玩家仅注册其有权访问的子命令，不含 editor / area
+        FakeBrigNode rootNormal = new FakeBrigNode("", null, false);
+        FakeBrigNode pqNormal = new FakeBrigNode("pq", dummyCmd, false);
+        pqNormal.addChild(new FakeBrigNode("args", dummyCmd, true));
+        rootNormal.addChild(pqNormal);
+        rootNormal.addChild(new FakeBrigNode("spawn", dummyCmd, false));
+
+        Player normalPlayer = mock(Player.class);
+        when(normalPlayer.hasPermission("playerquest.use")).thenReturn(true);
+        manager.filterBrigadierRoot(normalPlayer, rootNormal);
+
+        assertNotNull(rootNormal.getChild("pq"));
+        assertNotNull(rootNormal.getChild("spawn"));
+        assertTrue(pqNormal.literals.containsKey("list"));
+        assertTrue(pqNormal.literals.get("list").arguments.containsKey("args"));
+        assertTrue(pqNormal.literals.containsKey("daily"));
+        assertTrue(pqNormal.literals.get("daily").arguments.isEmpty());
+        assertTrue(pqNormal.literals.containsKey("stop"));
+        assertTrue(pqNormal.literals.containsKey("skip"));
+        assertFalse(pqNormal.literals.containsKey("editor"), "Unauthorized subcommand 'editor' must not be registered");
+        assertFalse(pqNormal.literals.containsKey("area"), "Unauthorized subcommand 'area' must not be registered");
+        assertFalse(pqNormal.arguments.containsKey("args"), "Root greedy args must be replaced by literal subcommands");
+
+        // 2. Shape 1：仅持有 playerquest.admin.editor 的管理员额外注册 editor，仍不注册 area
+        FakeBrigNode rootEditor = new FakeBrigNode("", null, false);
+        FakeBrigNode pqEditor = new FakeBrigNode("pq", dummyCmd, false);
+        pqEditor.addChild(new FakeBrigNode("args", dummyCmd, true));
+        rootEditor.addChild(pqEditor);
+
+        Player editorAdmin = mock(Player.class);
+        when(editorAdmin.hasPermission("playerquest.use")).thenReturn(true);
+        when(editorAdmin.hasPermission("playerquest.admin.editor")).thenReturn(true);
+        manager.filterBrigadierRoot(editorAdmin, rootEditor);
+
+        assertTrue(pqEditor.literals.containsKey("editor"));
+        assertNotNull(pqEditor.literals.get("editor").getCommand());
+        assertFalse(pqEditor.literals.containsKey("area"));
+
+        // 3. Shape 1：无 playerquest.use 权限的玩家：整个 /pq 根节点直接移除，外部 spawn 保留
+        FakeBrigNode rootRevoked = new FakeBrigNode("", null, false);
+        FakeBrigNode pqRevoked = new FakeBrigNode("pq", dummyCmd, false);
+        pqRevoked.addChild(new FakeBrigNode("args", dummyCmd, true));
+        rootRevoked.addChild(pqRevoked);
+        rootRevoked.addChild(new FakeBrigNode("spawn", dummyCmd, false));
+
+        Player revokedPlayer = mock(Player.class);
+        manager.filterBrigadierRoot(revokedPlayer, rootRevoked);
+        assertNull(rootRevoked.getChild("pq"));
+        assertNotNull(rootRevoked.getChild("spawn"));
+
+        // 4. Shape 2（已有字面量子节点的 Brigadier 树）：按权限裁剪无权字面量
+        FakeBrigNode rootShape2 = new FakeBrigNode("", null, false);
+        FakeBrigNode pqShape2 = new FakeBrigNode("pq", dummyCmd, false);
+        pqShape2.addChild(new FakeBrigNode("list", dummyCmd, false));
+        pqShape2.addChild(new FakeBrigNode("editor", dummyCmd, false));
+        pqShape2.addChild(new FakeBrigNode("area", null, false));
+        rootShape2.addChild(pqShape2);
+
+        manager.filterBrigadierRoot(normalPlayer, rootShape2);
+        assertTrue(pqShape2.literals.containsKey("list"));
+        assertFalse(pqShape2.literals.containsKey("editor"));
+        assertFalse(pqShape2.literals.containsKey("area"));
     }
 }

@@ -26,6 +26,10 @@ public class WrappedCommand extends Command {
         this.logger = logger;
     }
 
+    public CommandNode getRootNode() {
+        return rootNode;
+    }
+
     public boolean isActive() {
         return active;
     }
@@ -36,12 +40,15 @@ public class WrappedCommand extends Command {
 
     @Override
     public boolean testPermissionSilent(@NotNull CommandSender target) {
-        return active && super.testPermissionSilent(target);
+        if (!active || !super.testPermissionSilent(target)) {
+            return false;
+        }
+        return CommandDispatcher.isAccessible(target, rootNode);
     }
 
     @Override
     public boolean execute(@NotNull CommandSender sender, @NotNull String commandLabel, @NotNull String[] args) {
-        if (!active) {
+        if (!active || !rootNode.isEnabled()) {
             return false;
         }
         try {
@@ -63,7 +70,7 @@ public class WrappedCommand extends Command {
     @NotNull
     @Override
     public List<String> tabComplete(@NotNull CommandSender sender, @NotNull String alias, @NotNull String[] args) throws IllegalArgumentException {
-        if (!active) {
+        if (!active || !testPermissionSilent(sender)) {
             return Collections.emptyList();
         }
         try {
