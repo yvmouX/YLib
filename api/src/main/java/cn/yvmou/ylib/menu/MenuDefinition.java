@@ -50,13 +50,14 @@ public final class MenuDefinition {
     // ---------- 身份 ----------
 
     /**
-     * 模板类名：作为 session 的表键。
+     * 菜单唯一标识：作为注册表与 {@link MenuSession} 的表键。
      * <p>
-     * 用类名而不是 {@code toString()} 或对象身份：同一个菜单可能被 {@code new} 出多个实例
-     * （模板可以持有 Service，装配方式不止一种），但「玩家在这个菜单上的页码」只该有一份。
+     * 默认取 {@link MenuTemplate#menuId()}（未覆写时即为模板类全名）；动态多实例模板可通过
+     * 覆写 {@code menuId()} 获得相互隔离的注册项与翻页/状态会话。
      */
     public String key() {
-        return template.getClass().getName();
+        String id = template.menuId();
+        return (id == null || id.trim().isEmpty()) ? template.getClass().getName() : id.trim();
     }
 
     public MenuTemplate template() {

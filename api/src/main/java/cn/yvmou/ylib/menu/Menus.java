@@ -58,6 +58,16 @@ public final class Menus {
         return MenuRegistry.register(plugin, template);
     }
 
+    /** 注销已注册的菜单模板，释放定义/模板引用并关闭正在查看该菜单的视图。 */
+    public static boolean unregister(MenuTemplate template) {
+        return MenuRegistry.unregister(template);
+    }
+
+    /** 按 {@link MenuTemplate#menuId()} 注销已注册的菜单。 */
+    public static boolean unregister(String menuId) {
+        return MenuRegistry.unregister(menuId);
+    }
+
     // ---------- 打开 / 关闭 / 刷新 ----------
 
     /** 给某个玩家打开这个菜单；模板必须已经注册过。 */
@@ -70,9 +80,20 @@ public final class Menus {
         return MenuRegistry.open(template, viewer, titleVars);
     }
 
-    /** 内部用：按已解析的定义打开（{@code MenuControl.open} 走它）。 */
+    /** 按已解析的定义打开菜单（{@code MenuControl.open} 走它）。 */
     public static MenuSession open(MenuDefinition definition, Player viewer) {
         return MenuRegistry.open(definition, viewer);
+    }
+
+    /** 按已解析的定义打开菜单，并传入标题占位符。 */
+    public static MenuSession open(MenuDefinition definition, Player viewer, Map<String, String> titleVars) {
+        return MenuRegistry.open(definition, viewer, titleVars);
+    }
+
+    /** 按已解析的定义打开菜单，先写入 session 状态再渲染并打开。 */
+    public static MenuSession open(MenuDefinition definition, Player viewer, Map<String, String> titleVars,
+                                   java.util.function.Consumer<MenuSession> state) {
+        return MenuRegistry.open(definition, viewer, titleVars, state);
     }
 
     /** 打开菜单，并先写入这次打开要用的状态——模板全局共享，「这次看哪个任务 / 哪份草稿」只能放 session。 */
@@ -83,16 +104,26 @@ public final class Menus {
     /** 打开菜单：先给标题的 {@code {占位符}} 提供取值，再写入这次打开要用的状态（状态写入发生在打开前）。 */
     public static MenuSession open(MenuTemplate template, Player viewer, Map<String, String> titleVars,
                                    java.util.function.Consumer<MenuSession> state) {
-        MenuSession session = session(template.getClass(), viewer);
+        MenuSession session = session(template, viewer);
         if (state != null) {
             state.accept(session);
         }
         return open(template, viewer, titleVars);
     }
 
-    /** 按「玩家 × 此菜单」取 session（必要时新建）；TTL 用模板声明的 {@code sessionTtl}。 */
+    /** 按「玩家 × 此菜单模板类」取 session（必要时新建）；TTL 用模板声明的 {@code sessionTtl}。 */
     public static MenuSession session(Class<?> menu, Player viewer) {
         return MenuRegistry.sessionOf(menu, viewer);
+    }
+
+    /** 按「玩家 × 菜单模板实例（{@link MenuTemplate#menuId()}）」取 session（必要时新建）。 */
+    public static MenuSession session(MenuTemplate template, Player viewer) {
+        return MenuRegistry.sessionOf(template, viewer);
+    }
+
+    /** 按「玩家 × 菜单 ID（{@link MenuTemplate#menuId()}）」取 session（必要时新建）。 */
+    public static MenuSession session(String menuId, Player viewer) {
+        return MenuRegistry.sessionOf(menuId, viewer);
     }
 
     /** 关掉某个玩家正开着的这个菜单；没开着就什么都不做。 */
@@ -115,6 +146,11 @@ public final class Menus {
     /** 某个模板的定义；没注册过返回 {@code null}。 */
     public static MenuDefinition definitionOf(MenuTemplate template) {
         return MenuRegistry.definitionOf(template);
+    }
+
+    /** 按 {@link MenuTemplate#menuId()} 查询已注册定义；没注册过返回 {@code null}。 */
+    public static MenuDefinition definitionOf(String menuId) {
+        return MenuRegistry.definitionOf(menuId);
     }
 
     /** 全部已注册的定义，按注册顺序；校验与「列出所有菜单」这类管理命令用它。 */

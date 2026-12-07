@@ -68,6 +68,16 @@ public interface MenuTemplate {
      */
     void declare(MenuBuilder b);
 
+    /**
+     * 菜单唯一注册 ID，用于注册表索引、热重载、注销与 {@link MenuSession} 隔离。
+     * <p>
+     * 默认返回实现类全名，与按类注册语义一致；同一模板类需按配置动态注册多个独立菜单实例时，
+     * 覆写本方法返回唯一非空 ID（如 {@code "yshop:shop:main"}）。
+     */
+    default String menuId() {
+        return getClass().getName();
+    }
+
     /** 每行格数；箱子界面固定 9，改成别的值只用于自测布局解析。 */
     default int columns() {
         return 9;

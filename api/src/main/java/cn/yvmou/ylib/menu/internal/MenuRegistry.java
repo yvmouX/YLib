@@ -63,18 +63,18 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class MenuRegistry implements Listener {
 
-    /** 模板类 → 定义，按注册顺序保留。 */
-    private static final Map<Class<?>, MenuDefinition> DEFINITIONS =
-            new LinkedHashMap<Class<?>, MenuDefinition>();
+    /** 菜单 ID（{@link MenuTemplate#menuId()}）→ 定义，按注册顺序保留。 */
+    private static final Map<String, MenuDefinition> DEFINITIONS =
+            new LinkedHashMap<String, MenuDefinition>();
 
     /**
-     * 模板类 → 当初登记的那个实例。
+     * 菜单 ID → 当初登记的那个实例。
      * <p>
      * 热重载要靠它重跑 {@code declare()}。存实例而不是类，是因为模板可以持有 Service 依赖，
-     * 而重建必须从**同一个实例**出发（临时 new 一个可能拿不到那些依赖）。
+     * 且同一模板类可按不同 {@code menuId()} 注册多个动态菜单实例。
      */
-    private static final Map<Class<?>, MenuTemplate> TEMPLATES =
-            new LinkedHashMap<Class<?>, MenuTemplate>();
+    private static final Map<String, MenuTemplate> TEMPLATES =
+            new LinkedHashMap<String, MenuTemplate>();
 
     /** 玩家 → 他此刻开着的那个菜单视图。 */
     private static final Map<UUID, MenuView> VIEWS = new ConcurrentHashMap<UUID, MenuView>();
@@ -83,8 +83,8 @@ public final class MenuRegistry implements Listener {
     private static final Map<MenuDefinition, Plugin> PLUGINS =
             new java.util.IdentityHashMap<MenuDefinition, Plugin>();
 
-    /** 已登记事件监听器的插件。 */
-    private static final Map<Plugin, Boolean> LISTENERS = new ConcurrentHashMap<Plugin, Boolean>();
+    /** 已登记事件监听器的插件 → 本框架自身的监听器实例（停机时精准注销，绝不误伤插件其他监听器）。 */
+    private static final Map<Plugin, MenuRegistry> LISTENERS = new ConcurrentHashMap<Plugin, MenuRegistry>();
 
     /** {@code InventoryCloseEvent#getReason()}；老服务端上没有这个方法，因此探测一次并缓存。 */
     private static final java.lang.reflect.Method GET_REASON = findGetReason();
@@ -107,15 +107,27 @@ public final class MenuRegistry implements Listener {
         if (plugin == null) {
             throw new MenuConfigException("Menus.init(plugin) 的 plugin 是 null");
         }
-        if (LISTENERS.putIfAbsent(plugin, Boolean.TRUE) != null) {
+        MenuRegistry listener = new MenuRegistry();
+        if (LISTENERS.putIfAbsent(plugin, listener) != null) {
             return;
         }
         try {
-            Bukkit.getPluginManager().registerEvents(new MenuRegistry(), plugin);
+            Bukkit.getPluginManager().registerEvents(listener, plugin);
         } catch (RuntimeException noServer) {
             // 单测里没有服务端：注册不了不该成为失败原因（界面本身不需要监听器也能构建）
-            LISTENERS.remove(plugin);
+            LISTENERS.remove(plugin, listener);
         }
+    }
+
+    private static String menuIdOf(MenuTemplate template) {
+        if (template == null) {
+            throw new MenuConfigException("MenuTemplate 是 null");
+        }
+        String raw = template.menuId();
+        if (raw == null || raw.trim().isEmpty()) {
+            throw new MenuConfigException("MenuTemplate.menuId() 不能为空: " + template.getClass().getName());
+        }
+        return raw.trim();
     }
 
     /** 扫描 {@code @MenuConfig}、解析、校验、读 yml，产出并缓存不可变定义。 */
@@ -123,19 +135,61 @@ public final class MenuRegistry implements Listener {
         if (template == null) {
             throw new MenuConfigException("Menus.register 的模板是 null");
         }
-        Class<?> type = template.getClass();
-        MenuDefinition existing = DEFINITIONS.get(type);
+        String id = menuIdOf(template);
+        MenuDefinition existing = DEFINITIONS.get(id);
         if (existing != null) {
-            // 同一个模板类注册两次没有第二个答案；也顺带挡住「两个实例各拿一份定义」的意外
+            // 同一个 menuId 注册两次返回已登记定义
             return existing;
         }
         MenuDefinition definition = rebuild(plugin, template);
-        TEMPLATES.put(type, template);
-        DEFINITIONS.put(type, definition);
+        TEMPLATES.put(id, template);
+        DEFINITIONS.put(id, definition);
         if (plugin != null) {
             PLUGINS.put(definition, plugin);
         }
         return definition;
+    }
+
+    /** 注销指定模板，清理注册表并关闭仍在查看该定义的玩家视图。 */
+    public static boolean unregister(MenuTemplate template) {
+        return template != null && unregister(menuIdOf(template));
+    }
+
+    /** 按 menuId 注销菜单，清理注册表并关闭仍在查看该定义的玩家视图。 */
+    public static boolean unregister(String menuId) {
+        if (menuId == null || menuId.trim().isEmpty()) {
+            return false;
+        }
+        String key = menuId.trim();
+        MenuDefinition removed = DEFINITIONS.remove(key);
+        TEMPLATES.remove(key);
+        if (removed == null) {
+            return false;
+        }
+        Plugin owner = PLUGINS.remove(removed);
+        for (MenuView view : new ArrayList<MenuView>(VIEWS.values())) {
+            if (view.definition() != removed) {
+                continue;
+            }
+            Player viewer = view.viewer();
+            if (viewer == null) {
+                continue;
+            }
+            Runnable closeTask = new Runnable() {
+                @Override
+                public void run() {
+                    if (VIEWS.get(viewer.getUniqueId()) == view) {
+                        viewer.closeInventory();
+                    }
+                }
+            };
+            if (MenuScheduler.injected()) {
+                MenuScheduler.runNextTick(owner, viewer, closeTask);
+            } else {
+                closeTask.run();
+            }
+        }
+        return true;
     }
 
     /**
@@ -160,8 +214,9 @@ public final class MenuRegistry implements Listener {
         if (yaml != null) {
             MenuConfigLoader.readItems(plugin, definition, yaml, config);
         }
+        String logId = menuIdOf(template);
         for (String warning : definition.warnings()) {
-            MenuLog.warn(template.getClass().getSimpleName() + ": " + warning);
+            MenuLog.warn(logId + ": " + warning);
         }
         return definition;
     }
@@ -181,16 +236,16 @@ public final class MenuRegistry implements Listener {
         if (template == null) {
             return null;
         }
-        Class<?> type = template.getClass();
-        MenuDefinition previous = DEFINITIONS.get(type);
+        String id = menuIdOf(template);
+        MenuDefinition previous = DEFINITIONS.get(id);
         if (previous == null) {
             return null;
         }
-        MenuTemplate registered = TEMPLATES.containsKey(type) ? TEMPLATES.get(type) : template;
+        MenuTemplate registered = TEMPLATES.containsKey(id) ? TEMPLATES.get(id) : template;
         Plugin owner = plugin != null ? plugin : PLUGINS.get(previous);
 
         MenuDefinition replacement = rebuild(owner, registered);
-        DEFINITIONS.put(type, replacement);
+        DEFINITIONS.put(id, replacement);
         if (owner != null) {
             PLUGINS.put(replacement, owner);
         }
@@ -251,23 +306,38 @@ public final class MenuRegistry implements Listener {
 
     /** 取定义；没注册过返回 {@code null}。 */
     public static MenuDefinition definitionOf(MenuTemplate template) {
-        return template == null ? null : DEFINITIONS.get(template.getClass());
+        return template == null ? null : DEFINITIONS.get(menuIdOf(template));
+    }
+
+    /** 按 menuId 取定义；没注册过返回 {@code null}。 */
+    public static MenuDefinition definitionOf(String menuId) {
+        return (menuId == null || menuId.trim().isEmpty()) ? null : DEFINITIONS.get(menuId.trim());
     }
 
     private static MenuDefinition require(MenuTemplate template) {
         MenuDefinition definition = definitionOf(template);
         if (definition == null) {
-            throw new MenuConfigException(template.getClass().getName()
+            throw new MenuConfigException((template == null ? "null" : menuIdOf(template))
                     + " 还没注册：先在 onEnable 里调用 Menus.register(plugin, template)");
         }
         return definition;
     }
 
-    /** 按「玩家 × 此菜单」取 session（必要时新建），TTL 用模板声明的 sessionTtl；未注册的菜单在这里就报。 */
+    /** 按「玩家 × 模板类」取 session（必要时新建）。 */
     public static MenuSession sessionOf(Class<?> menu, Player viewer) {
-        MenuDefinition definition = menu == null ? null : DEFINITIONS.get(menu);
+        return sessionOf(menu == null ? null : menu.getName(), viewer);
+    }
+
+    /** 按「玩家 × 模板实例」取 session（必要时新建）。 */
+    public static MenuSession sessionOf(MenuTemplate template, Player viewer) {
+        return sessionOf(template == null ? null : menuIdOf(template), viewer);
+    }
+
+    /** 按「玩家 × menuId」取 session（必要时新建），TTL 用模板声明的 sessionTtl；未注册的菜单在这里就报。 */
+    public static MenuSession sessionOf(String menuId, Player viewer) {
+        MenuDefinition definition = definitionOf(menuId);
         if (definition == null) {
-            throw new MenuConfigException((menu == null ? "null" : menu.getName())
+            throw new MenuConfigException((menuId == null ? "null" : menuId)
                     + " 还没注册：先在 onEnable 里调用 Menus.register(plugin, template)");
         }
         return MenuSession.of(definition.key(), viewer, ttlOf(definition));
@@ -285,10 +355,15 @@ public final class MenuRegistry implements Listener {
     }
 
     public static MenuSession open(MenuDefinition definition, Player viewer) {
-        return open(definition, viewer, Collections.<String, String>emptyMap());
+        return open(definition, viewer, Collections.<String, String>emptyMap(), null);
     }
 
     public static MenuSession open(MenuDefinition definition, Player viewer, Map<String, String> titleVars) {
+        return open(definition, viewer, titleVars, null);
+    }
+
+    public static MenuSession open(MenuDefinition definition, Player viewer, Map<String, String> titleVars,
+                                   java.util.function.Consumer<MenuSession> state) {
         if (viewer == null) {
             throw new MenuConfigException("打开菜单的玩家是 null");
         }
@@ -296,7 +371,11 @@ public final class MenuRegistry implements Listener {
             throw new MenuConfigException("打开菜单的定义是 null（模板注册过吗？）");
         }
         MenuSession session = MenuSession.of(definition.key(), viewer, ttlOf(definition));
-        MenuView view = MenuView.create(definition, viewer, session, titleVars);
+        if (state != null) {
+            state.accept(session);
+        }
+        Map<String, String> vars = titleVars == null ? Collections.<String, String>emptyMap() : titleVars;
+        MenuView view = MenuView.create(definition, viewer, session, vars);
         VIEWS.put(viewer.getUniqueId(), view);
         MenuSession.markOpenFor(definition.key(), viewer.getUniqueId(), true);
         viewer.openInventory(view.inventory());
@@ -359,11 +438,11 @@ public final class MenuRegistry implements Listener {
         return config == null ? 1800L : config.sessionTtl();
     }
 
-    /** 卸载：清掉全部注册与 session（插件停用时调）。 */
+    /** 卸载：清掉全部注册与 session（仅注销本框架自身 Listener，绝不误伤宿主插件其他监听器）。 */
     public static void shutdown() {
-        for (Plugin plugin : new ArrayList<Plugin>(LISTENERS.keySet())) {
+        for (MenuRegistry listener : new ArrayList<MenuRegistry>(LISTENERS.values())) {
             try {
-                HandlerList.unregisterAll(plugin);
+                HandlerList.unregisterAll(listener);
             } catch (RuntimeException noServer) {
                 // 关服中：注册表已经不存在了
             }
