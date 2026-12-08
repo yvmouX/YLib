@@ -37,6 +37,7 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.ConcurrentModificationException;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -46,6 +47,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class CommandManagerImpl implements CommandManager {
     private static final String PAPER_COMMANDS_CLASS = "io.papermc.paper.command.brigadier.PaperCommands";
@@ -190,6 +192,11 @@ public class CommandManagerImpl implements CommandManager {
     private final Map<String, RegisteredCommand> bukkitCommands = new LinkedHashMap<String, RegisteredCommand>();
     @Nullable
     private Listener visibilityListener;
+
+    // Folia/Canvas 命令树刷新 1-tick 合并防抖状态，防止同 tick 批量增删命令与玩家区域线程 updateCommands 并发冲突
+    private final AtomicBoolean pendingFoliaSync = new AtomicBoolean(false);
+    private final AtomicBoolean pendingFoliaRecalc = new AtomicBoolean(false);
+    private final AtomicBoolean pendingFoliaForwarding = new AtomicBoolean(false);
 
     public CommandManagerImpl(Plugin plugin, Logger logger) {
         this(plugin, logger, null, null, null, null);
@@ -370,14 +377,20 @@ public class CommandManagerImpl implements CommandManager {
 
             registeredCommands.put(key, root);
 
-            // 1. 获取或创建配置段，并合并新命令
+            // 1. 获取或创建配置段，并合并新命令（仅在新增段或补缺键时写盘，避免覆写外部刚修改的 commands.yml）
             ConfigurationSection section = configFile.getCommandSection(commandName);
+            boolean configChanged = false;
             if (section == null) {
                 section = configFile.createCommandSection(commandName);
+                configChanged = true;
             }
 
-            updateConfigWithDefaults(root, section);
-            configFile.save();
+            if (updateConfigWithDefaults(root, section)) {
+                configChanged = true;
+            }
+            if (configChanged) {
+                configFile.save();
+            }
 
             // 2. 加载并应用配置
             CommandConfig config = configLoader.load(section);
@@ -408,18 +421,23 @@ public class CommandManagerImpl implements CommandManager {
         }
     }
 
-    private void updateConfigWithDefaults(CommandNode node, ConfigurationSection section) {
+    private boolean updateConfigWithDefaults(CommandNode node, ConfigurationSection section) {
+        boolean changed = false;
         if (!section.contains("permission") && node.getPermission() != null) {
             section.set("permission", node.getPermission());
+            changed = true;
         }
         if (!section.contains("description") && node.getDescription() != null) {
             section.set("description", node.getDescription());
+            changed = true;
         }
         if (!section.contains("aliases") && node.getAliases() != null && !node.getAliases().isEmpty()) {
             section.set("aliases", node.getAliases());
+            changed = true;
         }
         if (!section.contains("enabled")) {
             section.set("enabled", true);
+            changed = true;
         }
 
         ConfigurationSection subcommandsSection = section.getConfigurationSection("subcommands");
@@ -428,17 +446,22 @@ public class CommandManagerImpl implements CommandManager {
             if (child.isLiteral()) {
                 if (subcommandsSection == null) {
                     subcommandsSection = section.createSection("subcommands");
+                    changed = true;
                 }
 
                 String childName = child.getLiteral();
                 ConfigurationSection childSection = subcommandsSection.getConfigurationSection(childName);
                 if (childSection == null) {
                     childSection = subcommandsSection.createSection(childName);
+                    changed = true;
                 }
 
-                updateConfigWithDefaults(child, childSection);
+                if (updateConfigWithDefaults(child, childSection)) {
+                    changed = true;
+                }
             }
         }
+        return changed;
     }
 
     private boolean registerToBukkit(String key, CommandNode root) {
@@ -1315,22 +1338,38 @@ public class CommandManagerImpl implements CommandManager {
         final boolean forwardingMap = commandMap != null && isBrigadierForwardingMap(getKnownCommands(commandMap));
 
         if (scheduler != null && scheduler.isFolia()) {
-            final Runnable globalSync = new Runnable() {
-                @Override
-                public void run() {
+            if (!plugin.isEnabled()) {
+                if (scheduler.isGlobalTickThread()) {
                     runFoliaCommandSync(server, scheduler, forwardingMap, recalculatePermissions);
+                } else {
+                    logger.debug("插件已停用且不在全局线程，跳过异步命令树同步");
                 }
-            };
-            if (scheduler.isGlobalTickThread()) {
-                globalSync.run();
-            } else if (plugin.isEnabled()) {
+                return;
+            }
+            if (recalculatePermissions) {
+                pendingFoliaRecalc.set(true);
+            }
+            if (forwardingMap) {
+                pendingFoliaForwarding.set(true);
+            }
+            if (pendingFoliaSync.compareAndSet(false, true)) {
+                final Runnable coalescedSync = new Runnable() {
+                    @Override
+                    public void run() {
+                        pendingFoliaSync.set(false);
+                        boolean recalc = pendingFoliaRecalc.getAndSet(false);
+                        boolean fwd = pendingFoliaForwarding.getAndSet(false);
+                        runFoliaCommandSync(server, scheduler, fwd, recalc);
+                    }
+                };
                 try {
-                    scheduler.runTask(plugin, globalSync);
+                    // 延迟 1 tick 在下一全局 tick 合并执行，确保当前 tick 内所有批量注销/注册全部完成后再向区域线程推送，
+                    // 彻底避免玩家区域线程遍历 NMS Brigadier root.children 时与全局线程并发修改触发 ConcurrentModificationException。
+                    scheduler.runLater(plugin, coalescedSync, 1L);
                 } catch (Throwable ex) {
+                    pendingFoliaSync.set(false);
                     logger.warn("提交 Folia/Canvas 全局命令同步任务失败: {}", describeThrowable(ex));
                 }
-            } else {
-                logger.debug("插件已停用且不在全局线程，跳过异步命令树同步");
             }
             return;
         }
@@ -1389,7 +1428,7 @@ public class CommandManagerImpl implements CommandManager {
                             if (recalculatePermissions) {
                                 invokePlayerRecalculatePermissions(player);
                             }
-                            invokePlayerUpdateCommands(player);
+                            invokePlayerUpdateCommands(player, foliaScheduler, 2);
                         }
                     });
                 } catch (Throwable ex) {
@@ -1410,7 +1449,7 @@ public class CommandManagerImpl implements CommandManager {
             return;
         }
         for (Player player : copyOnlinePlayers(server)) {
-            invokePlayerUpdateCommands(player);
+            invokePlayerUpdateCommands(player, null, 0);
         }
     }
 
@@ -1429,12 +1468,46 @@ public class CommandManagerImpl implements CommandManager {
         }
     }
 
-    private void invokePlayerUpdateCommands(@NotNull Player player) {
+    private void invokePlayerUpdateCommands(
+            @NotNull final Player player,
+            @Nullable final UniversalScheduler foliaScheduler,
+            final int remainingRetries
+    ) {
         try {
             player.updateCommands();
         } catch (Throwable ex) {
+            if (isConcurrentModification(ex) && remainingRetries > 0
+                    && foliaScheduler != null && plugin.isEnabled() && player.isOnline()) {
+                try {
+                    foliaScheduler.runLater(plugin, player, new Runnable() {
+                        @Override
+                        public void run() {
+                            if (player.isOnline()) {
+                                invokePlayerUpdateCommands(player, foliaScheduler, remainingRetries - 1);
+                            }
+                        }
+                    }, 2L);
+                    return;
+                } catch (Throwable retryEx) {
+                    logger.warn("重试刷新玩家 '{}' 客户端命令树失败: {}",
+                            player.getName(), describeThrowable(retryEx));
+                    return;
+                }
+            }
             logger.warn("刷新玩家 '{}' 客户端命令树失败: {}", player.getName(), describeThrowable(ex));
         }
+    }
+
+    private static boolean isConcurrentModification(@Nullable Throwable throwable) {
+        Throwable cursor = throwable;
+        int depth = 0;
+        while (cursor != null && depth++ < 8) {
+            if (cursor instanceof ConcurrentModificationException) {
+                return true;
+            }
+            cursor = cursor.getCause();
+        }
+        return false;
     }
 
     private void invokePlayerRecalculatePermissions(@NotNull Player player) {

@@ -515,11 +515,21 @@ class CommandEnhancementsTest {
             } finally {
                 globalTickThread = false;
             }
-            for (List<Runnable> tasks : new ArrayList<List<Runnable>>(entityTasks.values())) {
-                List<Runnable> copy = new ArrayList<Runnable>(tasks);
-                tasks.clear();
-                for (Runnable task : copy) {
-                    task.run();
+            while (true) {
+                boolean ranAny = false;
+                for (List<Runnable> tasks : new ArrayList<List<Runnable>>(entityTasks.values())) {
+                    if (tasks.isEmpty()) {
+                        continue;
+                    }
+                    ranAny = true;
+                    List<Runnable> copy = new ArrayList<Runnable>(tasks);
+                    tasks.clear();
+                    for (Runnable task : copy) {
+                        task.run();
+                    }
+                }
+                if (!ranAny) {
+                    break;
                 }
             }
         }
@@ -584,12 +594,12 @@ class CommandEnhancementsTest {
 
         @Override
         public UniversalTask runLater(Runnable runnable, long delay) {
-            return mock(UniversalTask.class);
+            return runTask(runnable);
         }
 
         @Override
         public UniversalTask runLater(Plugin plugin, Runnable runnable, long delay) {
-            return mock(UniversalTask.class);
+            return runTask(plugin, runnable);
         }
 
         @Override
@@ -604,12 +614,12 @@ class CommandEnhancementsTest {
 
         @Override
         public UniversalTask runLater(Entity entity, Runnable runnable, long delay) {
-            return mock(UniversalTask.class);
+            return runTask(entity, runnable);
         }
 
         @Override
         public UniversalTask runLater(Plugin plugin, Entity entity, Runnable runnable, long delay) {
-            return mock(UniversalTask.class);
+            return runTask(plugin, entity, runnable);
         }
 
         @Override
@@ -1279,5 +1289,52 @@ class CommandEnhancementsTest {
         assertTrue(pqShape2.literals.containsKey("list"));
         assertFalse(pqShape2.literals.containsKey("editor"));
         assertFalse(pqShape2.literals.containsKey("area"));
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void foliaBatchCommandChangesCoalesceIntoSingleUpdateAndRetryOnCme() {
+        Server server = mock(Server.class);
+        PluginManager pluginManager = mock(PluginManager.class);
+        when(server.getPluginManager()).thenReturn(pluginManager);
+
+        Player player = mock(Player.class);
+        when(player.getName()).thenReturn("t43");
+        when(player.isOnline()).thenReturn(true);
+        // 模拟首次 updateCommands 遇到并发修改异常，第 2 次重试恢复正常
+        doThrow(new java.util.ConcurrentModificationException())
+                .doNothing()
+                .when(player).updateCommands();
+        when(server.getOnlinePlayers()).thenReturn((Collection) Collections.singletonList(player));
+
+        Plugin plugin = mock(Plugin.class);
+        when(plugin.getName()).thenReturn("YEss");
+        when(plugin.getDataFolder()).thenReturn(tempDir.toFile());
+        when(plugin.isEnabled()).thenReturn(true);
+        Logger logger = mock(Logger.class);
+
+        FakeBukkitBrigForwardingMap forwardingMap = new FakeBukkitBrigForwardingMap();
+        FakePaperCommandMap commandMap = new FakePaperCommandMap(server, forwardingMap);
+        RecordingFoliaScheduler scheduler = new RecordingFoliaScheduler();
+        scheduler.globalTickThread = true; // 模拟控制台在全局 tick 线程内批量执行 yess reload
+
+        CommandManagerImpl manager = new CommandManagerImpl(plugin, logger, commandMap, server, scheduler);
+        for (int i = 0; i < 6; i++) {
+            manager.register(CommandNode.literal("cmd" + i).executes((s, ctx) -> {}));
+        }
+        for (int i = 0; i < 6; i++) {
+            manager.unregisterCommand("cmd" + i);
+            manager.register(CommandNode.literal("cmd" + i).executes((s, ctx) -> {}));
+        }
+
+        // 同一个全局 tick 内 18 次变更必须全部合并为 1 个延迟全局任务，批量变更期间尚未触发任何玩家区域线程刷新
+        assertEquals(1, scheduler.globalTasks.size());
+        assertTrue(scheduler.entityTasks.isEmpty());
+
+        scheduler.drainAll();
+
+        // 合并后首刷遇 CME 自动延迟重试 1 次成功（总计 2 次调用），且不打印 WARN 刷屏
+        verify(player, times(2)).updateCommands();
+        verify(logger, never()).warn(contains("客户端命令树失败"), any(), any());
     }
 }
