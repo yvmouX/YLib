@@ -43,3 +43,5 @@ tmp/
 /core/messaging/build
 /core/event/build
 /core/bossbar/build
+/core/dialog/build
+/platform/dialog/build

@@ -58,6 +58,11 @@ allprojects {
                 sourceCompatibility = JavaVersion.VERSION_17
                 targetCompatibility = JavaVersion.VERSION_17
             }
+            // 原生 Dialog 后端基于 Paper 1.21.8+ API，必须为 Java 21
+            ":platform:dialog" -> {
+                sourceCompatibility = JavaVersion.VERSION_21
+                targetCompatibility = JavaVersion.VERSION_21
+            }
             // 根项目作为容器，必须能容纳所有子模块，所以设为 21
             ":" -> {
                 sourceCompatibility = JavaVersion.VERSION_21
@@ -96,6 +101,7 @@ dependencies {
     api(project(":platform:folia"))
     api(project(":platform:spigot"))
     api(project(":platform:paper"))
+    implementation(project(":platform:dialog"))
 }
 
 publishing {

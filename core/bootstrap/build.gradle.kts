@@ -16,6 +16,7 @@ dependencies {
     implementation(project(":core:messaging"))
     implementation(project(":core:event"))
     implementation(project(":core:bossbar"))
+    implementation(project(":core:dialog"))
 
     compileOnly("org.spigotmc:spigot-api:1.19.4-R0.1-SNAPSHOT")
 }

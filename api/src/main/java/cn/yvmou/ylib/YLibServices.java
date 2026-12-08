@@ -5,6 +5,7 @@ import cn.yvmou.ylib.command.CommandManager;
 import cn.yvmou.ylib.config.ConfigurationManager;
 import cn.yvmou.ylib.database.Database;
 import cn.yvmou.ylib.database.DatabaseConfig;
+import cn.yvmou.ylib.dialog.DialogService;
 import cn.yvmou.ylib.event.RespawnService;
 import cn.yvmou.ylib.logger.Logger;
 import cn.yvmou.ylib.message.MessageService;
@@ -72,6 +73,17 @@ public interface YLibServices {
             @Nullable Logger logger
     ) {
         throw new UnsupportedOperationException("This YLibServices provider does not implement createBossBarService");
+    }
+
+    /**
+     * 创建跨平台原生 Dialog 弹窗服务（Paper / Folia / Canvas 1.21.6+ 原生实现，其余环境安全降级）。
+     */
+    default DialogService createDialogService(
+            @NotNull Plugin plugin,
+            @NotNull Supplier<UniversalScheduler> schedulerSupplier,
+            @Nullable Logger logger
+    ) {
+        throw new UnsupportedOperationException("This YLibServices provider does not implement createDialogService");
     }
 
     /**

@@ -5,6 +5,7 @@ import cn.yvmou.ylib.command.CommandManager;
 import cn.yvmou.ylib.config.ConfigurationManager;
 import cn.yvmou.ylib.database.Database;
 import cn.yvmou.ylib.database.DatabaseConfig;
+import cn.yvmou.ylib.dialog.DialogService;
 import cn.yvmou.ylib.event.RespawnService;
 import cn.yvmou.ylib.logger.Logger;
 import cn.yvmou.ylib.message.MessageService;
@@ -94,6 +95,12 @@ public class YLib {
             } catch (Throwable ignored) {
             }
         }
+        if (current != null && current.dialogService != null) {
+            try {
+                current.dialogService.shutdown();
+            } catch (Throwable ignored) {
+            }
+        }
         if (current != null && current.respawnService != null) {
             try {
                 current.respawnService.unregisterAll();
@@ -122,6 +129,7 @@ public class YLib {
     private volatile CrossServerBus crossServerBus;
     private volatile RespawnService respawnService;
     private volatile BossBarService bossBarService;
+    private volatile DialogService dialogService;
     private volatile PermissionRegistry permissionRegistry;
     private YLibServices services;
 
@@ -384,6 +392,27 @@ public class YLib {
                 if (service == null) {
                     service = services.createBossBarService(plugin, this::getScheduler, logger);
                     bossBarService = service;
+                }
+            }
+        }
+        return service;
+    }
+
+    // ========= 跨平台原生 Dialog 弹窗服务 =========
+
+    /**
+     * 获取跨平台原生 Dialog 弹窗服务（Paper / Folia / Canvas 1.21.6+ 原生实现，
+     * Spigot / 旧版服务端 / 基岩版玩家自动安全降级并支持回退），按需懒初始化并缓存。
+     */
+    @NotNull
+    public DialogService getDialogService() {
+        DialogService service = dialogService;
+        if (service == null) {
+            synchronized (this) {
+                service = dialogService;
+                if (service == null) {
+                    service = services.createDialogService(plugin, this::getScheduler, logger);
+                    dialogService = service;
                 }
             }
         }

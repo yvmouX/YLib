@@ -9,6 +9,8 @@ import cn.yvmou.ylib.config.ConfigurationManagerImpl;
 import cn.yvmou.ylib.database.Database;
 import cn.yvmou.ylib.database.DatabaseConfig;
 import cn.yvmou.ylib.database.DatabaseImpl;
+import cn.yvmou.ylib.dialog.DialogService;
+import cn.yvmou.ylib.dialog.DialogServiceImpl;
 import cn.yvmou.ylib.event.RespawnService;
 import cn.yvmou.ylib.event.RespawnServiceImpl;
 import cn.yvmou.ylib.logger.Logger;
@@ -79,6 +81,15 @@ public class CoreServices implements YLibServices {
             @Nullable Logger logger
     ) {
         return new BossBarServiceImpl(plugin, schedulerSupplier, logger);
+    }
+
+    @Override
+    public DialogService createDialogService(
+            @NotNull Plugin plugin,
+            @NotNull Supplier<UniversalScheduler> schedulerSupplier,
+            @Nullable Logger logger
+    ) {
+        return new DialogServiceImpl(plugin, schedulerSupplier, logger);
     }
 
     @Override

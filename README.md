@@ -1,12 +1,12 @@
 # YLib &nbsp; &nbsp; [![GitHub Release](https://img.shields.io/github/release/yvmouX/YLib.svg?style=flat)]() &nbsp; [![](https://jitpack.io/v/yvmouX/YLib.svg)](https://jitpack.io/#yvmouX/YLib)
 
-面向 Minecraft 插件开发的轻量跨平台基础库：**一套代码同时运行于 Canvas / Folia / Paper / Spigot（支持 MC 1.16–26.x）**，内置统一区域调度器与测试调度器、跨平台重生事件桥接、注解/树命令系统、注解配置与版本迁移、多语言与原生 Adventure 富文本消息、SQLite/MySQL 数据库与双引擎迁移、轻量模块容器、跨服消息总线与代理桥、声明式箱子菜单及聊天栏输入。
+面向 Minecraft 插件开发的轻量跨平台基础库：**一套代码同时运行于 Canvas / Folia / Paper / Spigot（支持 MC 1.16–26.x）**，内置统一区域调度器与测试调度器、跨平台重生事件桥接、注解/树命令系统、注解配置与版本迁移、多语言与原生 Adventure 富文本消息、SQLite/MySQL 数据库与双引擎迁移、轻量模块容器、跨服消息总线与代理桥、声明式箱子菜单、原生 Dialog 弹窗及聊天栏输入。
 
 ## Description
 
 **Current Version**: `1.0.0-beta10`
 
-**Java Version**: 8+（`api` 与 `core` 为 Java 8；`platform:folia` / `paper` / `canvas` 为 Java 17+）
+**Java Version**: 8+（`api` 与 `core` 为 Java 8；`platform:folia` / `paper` / `canvas` 为 Java 17+；`platform:dialog` 为 Java 21，低版本 JVM 自动跳过）
 
 **Supported Platforms**（探测顺序由具体到通用）：
 
@@ -162,8 +162,8 @@ YLib 的源码分成两层，**这是构建系统强制的边界**：
 
 | 模块 | 内容 | 你能依赖吗 |
 | --- | --- | --- |
-| `api` | 你 import 的一切：`YLib`、`ServerType`、`ServiceLocator`、`PluginInfo`、`UniversalScheduler` / `TestScheduler`、`RespawnService` / `RespawnContext` / `RespawnSubscription`、`CommandManager` / `CommandNode` / `Argument` / `CommandHelp`、`ConfigurationManager`、`MessageService` / `TextRenderer` / `Placeholders`、`Database` / `SchemaMigration`、`ModuleManager` / `PluginModule` / `ModuleContext`、`CrossServerBus` / `ProxyBridge`、`MenuTemplate` / `Menus` / `Items`、`ChatInput`、`Money`、`VersionUtils`、`Logger` / `Notices`、`LegacyCodes`… | **能** —— 这些在公开 API 承诺范围内 |
-| `core` | `*Impl`、`CommandDispatcher`、`ConfigurationLoader`、`RedisCrossServerBus`、`ModuleContextImpl`、`RespawnServiceImpl`… | **不能** —— 内部实现，随时会变 |
+| `api` | 你 import 的一切：`YLib`、`ServerType`、`ServiceLocator`、`PluginInfo`、`UniversalScheduler` / `TestScheduler`、`RespawnService` / `RespawnContext` / `RespawnSubscription`、`CommandManager` / `CommandNode` / `Argument` / `CommandHelp`、`ConfigurationManager`、`MessageService` / `TextRenderer` / `Placeholders`、`Database` / `SchemaMigration`、`ModuleManager` / `PluginModule` / `ModuleContext`、`CrossServerBus` / `ProxyBridge`、`MenuTemplate` / `Menus` / `Items`、`DialogService` / `DialogSpec` / `DialogRegistry`、`ChatInput`、`Money`、`VersionUtils`、`Logger` / `Notices`、`LegacyCodes`… | **能** —— 这些在公开 API 承诺范围内 |
+| `core` | `*Impl`、`CommandDispatcher`、`ConfigurationLoader`、`RedisCrossServerBus`、`ModuleContextImpl`、`RespawnServiceImpl`、`DialogServiceImpl`、`DialogRegistryImpl`… | **不能** —— 内部实现，随时会变 |
 
 **`core` 不在你的编译类路径上**（根项目对 `core:bootstrap` 使用 `implementation` 依赖）。IDE 不会把 `*Impl` 混入补全列表，误 import 会直接编译失败，运行时则完整打入聚合 jar。
 
@@ -402,6 +402,27 @@ new AdminMenu(questService).open(player);
 
 完整规则、分页、Session、`@MenuConfig` 与配置格式见 [文档/菜单.md](文档/菜单.md)。
 
+### 11. Dialog（跨平台原生弹窗系统）
+
+支持 Paper / Folia / Canvas 1.21.6–26.3 Java 版原生弹窗（提示、确认、多按钮网格、分页、4 种原生表单控件与可热重载 `dialogs.yml` 配置引擎），Spigot / 旧版服务端 / 基岩版玩家自动安全降级并回退到箱子菜单；所有按钮回调自动调度至玩家实体线程（Folia / Canvas 安全），默认 `pause = false` + `afterAction = NONE` 避免弹窗跳转时重置鼠标光标：
+
+```java
+DialogService dialogs = ylib.getDialogService();
+DialogSpec spec = DialogSpec.confirm("<bold><#FFD166>确认传送</#FFD166></bold>")
+        .bodyText("<#9CA3AF>确定要返回主城吗？</#9CA3AF>")
+        .yesButton("<#52E585>确认", (p, res) -> {
+            dialogs.close(p);
+            p.performCommand("spawn");
+        })
+        .noButton(DialogButton.closeButton("<#9CA3AF>取消"))
+        .build();
+
+// 原生不支持或基岩版玩家自动回落到箱子菜单
+dialogs.showOrFallback(player, spec, () -> fallbackMenu.open(player));
+```
+
+完整表单控件、分页构建、`dialogs.yml` 引擎与模块托管用法见 [文档/弹窗.md](文档/弹窗.md)。
+
 ---
 
 ## 文档导航
@@ -421,6 +442,7 @@ new AdminMenu(questService).open(player);
 | [模块容器](文档/模块容器.md) | `PluginModule`、`ModuleContext` 资源零泄漏自动回收、`ModuleManager` 启停与异常隔离 |
 | [跨服消息](文档/跨服消息.md) | `CrossServerBus`（`NONE` / `REDIS` / `MYSQL_POLL` / `PLUGIN_MESSAGE`）与 `ProxyBridge` |
 | [菜单](文档/菜单.md) | 声明式箱子界面（ASCII 布局、分页、Session、`@MenuConfig`、`componentTitle`） |
+| [弹窗](文档/弹窗.md) | 跨平台原生 Dialog（提示 / 确认 / 多按钮 / 分页 / 表单输入 / `dialogs.yml` 引擎与自动回退） |
 | [输入](文档/输入.md) | 聊天栏取值（一问一答、取消 / 超时 / 退服、自动回落玩家线程） |
 | [日志](文档/日志.md) | `Logger` 日志级别、`{}` 占位符、异常、以及给命令发送者的 `Notices` 提示 |
 | [工具与服务](文档/工具与服务.md) | `ServerType`、`VersionUtils`（1.16–26.x）、`Money`、`Placeholders`、`LegacyCodes`、`ServiceLocator` |
@@ -441,7 +463,7 @@ YLib/
 │                         #   module (PluginModule / ModuleContext / ModuleManager / ModuleState)
 │                         #   messaging (CrossServerBus / CrossServerConfig / ProxyBridge)
 │                         #   event (RespawnService / RespawnContext / RespawnSubscription)
-│                         #   menu / input (ChatInput) / math (Money) / logger / utils (VersionUtils / LegacyCodes)
+│                         #   menu / dialog (DialogService / DialogSpec / DialogRegistry) / input (ChatInput) / math (Money) / logger / utils (VersionUtils / LegacyCodes)
 │                         #   注意：本模块编译期看不见 core，边界由构建强制
 ├── core/                 # 内部实现（Java 8，对消费方编译期不可见）
 │   ├── logger/           #   LoggerImpl / LoggerUtil —— core 的地基
@@ -452,12 +474,14 @@ YLib/
 │   ├── module/           #   ModuleManagerImpl / ModuleContextImpl（资源自动追踪与回收）
 │   ├── messaging/        #   CrossServerBusFactory / Noop / Redis(RESP2) / MysqlPoll / PluginMessage
 │   ├── event/            #   RespawnServiceImpl / RespawnEventReflector（三平台重生桥接与兜底去重）
+│   ├── dialog/           #   DialogServiceImpl / DialogRegistryImpl / YAML 解析、动作执行与基岩版探测
 │   └── bootstrap/        #   CoreServices + META-INF/services/cn.yvmou.ylib.YLibServices
-├── platform/             # 平台调度适配层
+├── platform/             # 平台调度与特性适配层
 │   ├── canvas/           #   Canvas 专用实现（Java 17，复用 Folia 区域调度）
 │   ├── folia/            #   Folia 专用实现（Java 17）
 │   ├── paper/            #   Paper 专用实现（Java 17，原生 teleportAsync）
-│   └── spigot/           #   Spigot 基础实现（Java 8，含退役实体保护与 retired 回调）
+│   ├── spigot/           #   Spigot 基础实现（Java 8，含退役实体保护与 retired 回调）
+│   └── dialog/           #   Paper / Folia / Canvas 1.21.6+ 原生 Dialog 后端（Java 21，低版本按需跳过）
 ├── 文档/                 # 完整中文文档
 └── build.gradle.kts      # 聚合 shadowJar、版本与 Maven 发布逻辑
 ```
