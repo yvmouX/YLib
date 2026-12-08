@@ -270,12 +270,41 @@ public final class MenuView implements MenuControl, MenuContext, InventoryHolder
         return fetched;
     }
 
-    /** 这个分页符号当前页取到多少条；不是分页符号时返回 -1。 */
+    /**
+     * 解析分页查询对应的分页符号：当前符号本身是分页符号时直接用它；
+     * 否则（如上一页 / 下一页 / 页码指示器等静态控件）回落到本菜单中第一个已声明的分页符号。
+     */
+    private SymbolState resolvePagedSymbol(SymbolState state) {
+        if (state != null && state.isPaged()) {
+            return state;
+        }
+        for (SymbolState candidate : definition.symbols().values()) {
+            if (candidate.isPaged()) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    /** 这个分页符号（或菜单主分页符号）当前页取到多少条；菜单无分页符号时返回 -1。 */
     int pageSizeOf(SymbolState state) {
-        if (state == null || !state.isPaged()) {
+        SymbolState paged = resolvePagedSymbol(state);
+        if (paged == null) {
             return -1;
         }
-        return pageOf(state).size();
+        return pageOf(paged).size();
+    }
+
+    /** 这个符号的每页条数；静态控件在含分页符号的菜单中回落到主分页符号的 perPage。 */
+    int perPageOf(SymbolState state) {
+        if (state != null && state.isPaged()) {
+            return state.perPage();
+        }
+        SymbolState paged = resolvePagedSymbol(state);
+        if (paged != null) {
+            return paged.perPage();
+        }
+        return state == null ? 0 : state.slots().size();
     }
 
     /** 兜底填充：没被任何符号占用的格子，以及不可见的符号腾出来的格子。 */
@@ -350,16 +379,17 @@ public final class MenuView implements MenuControl, MenuContext, InventoryHolder
         return inventory;
     }
 
-    /** 某个符号当前页的总页数；不是分页符号或总条数未知时返回 -1。 */
+    /** 某个符号（或菜单主分页符号）当前的总页数；无分页符号或总条数未知时返回 -1。 */
     int pageCountOf(SymbolState state) {
-        if (state == null || !state.isPaged()) {
+        SymbolState paged = resolvePagedSymbol(state);
+        if (paged == null) {
             return -1;
         }
-        int total = state.pageSource().total(viewer);
+        int total = paged.pageSource().total(viewer);
         if (total < 0) {
             return -1;
         }
-        int perPage = Math.max(1, state.perPage());
+        int perPage = Math.max(1, paged.perPage());
         return Math.max(1, (total + perPage - 1) / perPage);
     }
 
@@ -492,11 +522,7 @@ public final class MenuView implements MenuControl, MenuContext, InventoryHolder
 
     @Override
     public int perPage() {
-        SymbolState state = currentSymbol;
-        if (state == null) {
-            return 0;
-        }
-        return state.isPaged() ? state.perPage() : state.slots().size();
+        return perPageOf(currentSymbol);
     }
 
     @Override

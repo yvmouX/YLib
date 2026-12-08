@@ -80,10 +80,7 @@ public final class ClickContext implements MenuContext {
 
     @Override
     public int perPage() {
-        if (symbol == null) {
-            return 0;
-        }
-        return symbol.isPaged() ? symbol.perPage() : symbol.slots().size();
+        return view.perPageOf(symbol);
     }
 
     @Override

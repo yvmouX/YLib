@@ -89,4 +89,80 @@ class MenuViewPlaceholderTest {
             menuItems.close();
         }
     }
+
+    @Test
+    @DisplayName("静态翻页按钮与页码指示器在 MenuView/ClickContext 下应回落读取菜单分页符号的页数")
+    void staticPaginationControlsResolveMenuPagedSymbol() {
+        MockedStatic<Bukkit> bukkit = mockStatic(Bukkit.class);
+        MockedStatic<MenuItems> menuItems = mockStatic(MenuItems.class);
+        try {
+            bukkit.when(() -> Bukkit.createInventory(any(InventoryHolder.class), anyInt(), anyString()))
+                    .thenReturn(mock(Inventory.class));
+            menuItems.when(() -> MenuItems.render(any(Material.class), any(), any()))
+                    .thenReturn(new ItemStack(Material.STONE));
+
+            Player viewer = mock(Player.class);
+            when(viewer.getUniqueId()).thenReturn(UUID.randomUUID());
+
+            MenuTemplate template = new MenuTemplate() {
+                @Override
+                public String[] layout() {
+                    return new String[]{"iip#n####"};
+                }
+
+                @Override
+                public String title() {
+                    return "paged";
+                }
+
+                @Override
+                public void declare(MenuBuilder b) {
+                    b.symbol('i').pageItems(new PageSource() {
+                        @Override
+                        public List<ItemStack> fetch(Player v, int page, int perPage) {
+                            int remaining = Math.max(0, 5 - page * perPage);
+                            int count = Math.min(perPage, remaining);
+                            ItemStack[] arr = new ItemStack[count];
+                            Arrays.fill(arr, new ItemStack(Material.DIAMOND));
+                            return Arrays.asList(arr);
+                        }
+
+                        @Override
+                        public int total(Player v) {
+                            return 5;
+                        }
+                    });
+                    b.symbol('p').of(Items.of(Material.PAPER).name("prev {page}/{pages}")).pageIndicator().previousPage();
+                    b.symbol('n').of(Items.of(Material.ARROW).name("next {page}/{pages}")).pageIndicator().nextPage();
+                    b.symbol('#').of(Items.filler());
+                }
+            };
+            MenuBuilder builder = new MenuBuilder();
+            template.declare(builder);
+            MenuDefinition definition = builder.build(template, null);
+
+            MenuSession session = MenuSession.of("paged_k", viewer, 1800L);
+            MenuView view = MenuView.create(definition, viewer, session, Map.of());
+
+            ArgumentCaptor<String> nextName = ArgumentCaptor.forClass(String.class);
+            menuItems.verify(() -> MenuItems.render(eq(Material.ARROW), nextName.capture(), any()));
+            assertEquals("next 1/3", nextName.getValue(), "静态翻页按钮的 {pages} 应解析为真实总页数 3 而非 ?");
+
+            Slot nextSlot = definition.slotsOf("n").get(0);
+            ClickHandler nextHandler = definition.stateOf("n").resolve(nextSlot, ClickType.LEFT);
+            ClickContext clickNext = new ClickContext(view, null, ClickType.LEFT, nextSlot, definition.stateOf("n"));
+            assertEquals(3, clickNext.pageCount());
+            assertEquals(2, clickNext.perPage());
+
+            nextHandler.handle(nextSlot, clickNext);
+            assertEquals(1, session.page());
+            nextHandler.handle(nextSlot, clickNext);
+            assertEquals(2, session.page());
+            nextHandler.handle(nextSlot, clickNext);
+            assertEquals(2, session.page(), "到达末页后继续点下一页应保持末页");
+        } finally {
+            bukkit.close();
+            menuItems.close();
+        }
+    }
 }
