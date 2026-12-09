@@ -15,6 +15,7 @@ import cn.yvmou.ylib.message.MessageService;
 import cn.yvmou.ylib.message.MessageSettings;
 import cn.yvmou.ylib.messaging.CrossServerBus;
 import cn.yvmou.ylib.messaging.CrossServerConfig;
+import cn.yvmou.ylib.messaging.RedisBusSnapshot;
 import cn.yvmou.ylib.module.ModuleManager;
 import cn.yvmou.ylib.permission.PermissionRegistry;
 import cn.yvmou.ylib.scheduler.UniversalScheduler;
@@ -125,6 +126,18 @@ public final class YLib {
             return ServiceLocator.locate(YLibServices.class, "CoreServices").getDatabasePoolSnapshot();
         } catch (Throwable ignored) {
             return DatabasePoolSnapshot.EMPTY;
+        }
+    }
+
+    /**
+     * 获取当前全服共享 Redis 跨服总线多路复用器的运行态快照（供 {@code /ylib status} 与诊断使用）。
+     */
+    @NotNull
+    public static RedisBusSnapshot getRedisBusSnapshot() {
+        try {
+            return ServiceLocator.locate(YLibServices.class, "CoreServices").getRedisBusSnapshot();
+        } catch (Throwable ignored) {
+            return RedisBusSnapshot.EMPTY;
         }
     }
 

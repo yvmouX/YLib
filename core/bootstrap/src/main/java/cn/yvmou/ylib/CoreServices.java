@@ -22,6 +22,8 @@ import cn.yvmou.ylib.message.MessageSettings;
 import cn.yvmou.ylib.messaging.CrossServerBus;
 import cn.yvmou.ylib.messaging.CrossServerBusFactory;
 import cn.yvmou.ylib.messaging.CrossServerConfig;
+import cn.yvmou.ylib.messaging.RedisBusSnapshot;
+import cn.yvmou.ylib.messaging.SharedRedisMultiplexer;
 import cn.yvmou.ylib.module.ModuleManager;
 import cn.yvmou.ylib.module.ModuleManagerImpl;
 import cn.yvmou.ylib.scheduler.UniversalScheduler;
@@ -77,7 +79,14 @@ public class CoreServices implements YLibServices {
     }
 
     @Override
+    @NotNull
+    public RedisBusSnapshot getRedisBusSnapshot() {
+        return SharedRedisMultiplexer.global().snapshot();
+    }
+
+    @Override
     public void shutdownSharedInfrastructure() {
+        SharedRedisMultiplexer.global().shutdownAll();
         SharedDatabasePoolManager.global().shutdownAll();
     }
 

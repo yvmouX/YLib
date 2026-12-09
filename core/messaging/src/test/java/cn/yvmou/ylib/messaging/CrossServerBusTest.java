@@ -210,8 +210,10 @@ class CrossServerBusTest {
                     .channelPrefix("yess:")
                     .build();
 
-            try (RedisCrossServerBus busA = new RedisCrossServerBus(cfgA, scheduler, null);
-                 RedisCrossServerBus busB = new RedisCrossServerBus(cfgB, scheduler, null)) {
+            SharedRedisMultiplexer serverAMux = new SharedRedisMultiplexer();
+            SharedRedisMultiplexer serverBMux = new SharedRedisMultiplexer();
+            try (RedisCrossServerBus busA = new RedisCrossServerBus(serverAMux, "YEss", cfgA, scheduler, null);
+                 RedisCrossServerBus busB = new RedisCrossServerBus(serverBMux, "YEss", cfgB, scheduler, null)) {
 
                 List<BusMessage> receivedA = new CopyOnWriteArrayList<BusMessage>();
                 List<BusMessage> receivedB = new CopyOnWriteArrayList<BusMessage>();

@@ -31,7 +31,13 @@ public final class CrossServerBusFactory {
 
         switch (config.getMode()) {
             case REDIS:
-                return new RedisCrossServerBus(config, scheduler, logger);
+                return new RedisCrossServerBus(
+                        SharedRedisMultiplexer.global(),
+                        plugin.getName(),
+                        config,
+                        scheduler,
+                        logger
+                );
             case MYSQL_POLL:
                 if (database == null) {
                     throw new IllegalArgumentException("Database is required for MYSQL_POLL cross-server mode");

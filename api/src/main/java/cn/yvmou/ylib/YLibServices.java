@@ -13,6 +13,7 @@ import cn.yvmou.ylib.message.MessageService;
 import cn.yvmou.ylib.message.MessageSettings;
 import cn.yvmou.ylib.messaging.CrossServerBus;
 import cn.yvmou.ylib.messaging.CrossServerConfig;
+import cn.yvmou.ylib.messaging.RedisBusSnapshot;
 import cn.yvmou.ylib.module.ModuleManager;
 import cn.yvmou.ylib.scheduler.UniversalScheduler;
 import org.bukkit.plugin.Plugin;
@@ -128,6 +129,14 @@ public interface YLibServices {
      * 配置全服共享 MySQL/MariaDB 连接池策略（由 {@code YLibPlugin} 读取 {@code config.yml} 调用）。
      */
     default void configureDatabasePools(int maxPoolSizePerPool, int minIdlePerPool, long idleTimeoutMs) {
+    }
+
+    /**
+     * 获取当前全服共享 Redis 跨服总线多路复用器的运行态快照。
+     */
+    @NotNull
+    default RedisBusSnapshot getRedisBusSnapshot() {
+        return RedisBusSnapshot.EMPTY;
     }
 
     /**
