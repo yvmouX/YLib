@@ -1,5 +1,6 @@
 package cn.yvmou.ylib.bossbar;
 
+import cn.yvmou.ylib.bedrock.BedrockHudCodec;
 import cn.yvmou.ylib.logger.Logger;
 import cn.yvmou.ylib.scheduler.UniversalScheduler;
 import cn.yvmou.ylib.text.TextRenderer;
@@ -733,7 +734,7 @@ public final class BossBarServiceImpl implements BossBarService {
             if (showMethod == null) {
                 return null;
             }
-            net.kyori.adventure.text.Component comp = TextRenderer.parse(title);
+            net.kyori.adventure.text.Component comp = parseTitle(title);
             net.kyori.adventure.bossbar.BossBar bar = net.kyori.adventure.bossbar.BossBar.bossBar(
                     comp, progress, toAdventureColor(color), toAdventureOverlay(overlay));
             try {
@@ -752,10 +753,22 @@ public final class BossBarServiceImpl implements BossBarService {
                 @NotNull BossBarOverlay overlay
         ) {
             net.kyori.adventure.bossbar.BossBar bar = (net.kyori.adventure.bossbar.BossBar) rawBar;
-            bar.name(TextRenderer.parse(title));
+            bar.name(parseTitle(title));
             bar.progress(progress);
             bar.color(toAdventureColor(color));
             bar.overlay(toAdventureOverlay(overlay));
+        }
+
+        @NotNull
+        private static net.kyori.adventure.text.Component parseTitle(@NotNull String title) {
+            if (title.startsWith(BedrockHudCodec.PREFIX)) {
+                // 基岩 JSON UI 隐藏数据帧：独立字体 pthud:raw 防 CraftEngine GeyserGlyphSerializer 改写字符，
+                // 附加空 KeybindComponent 使 GeyserBossBars 放弃 ce:c/ 定位编码，确保原样 §rPTHUD:... 透传。
+                return net.kyori.adventure.text.Component.text(title)
+                        .font(net.kyori.adventure.key.Key.key("pthud", "raw"))
+                        .append(net.kyori.adventure.text.Component.keybind(""));
+            }
+            return TextRenderer.parse(title);
         }
 
         static void hide(@NotNull Player player, @NotNull Object rawBar) throws Exception {

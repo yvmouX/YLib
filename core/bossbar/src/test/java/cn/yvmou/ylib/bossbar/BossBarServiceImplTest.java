@@ -1,8 +1,13 @@
 package cn.yvmou.ylib.bossbar;
 
+import cn.yvmou.ylib.bedrock.BedrockHudCodec;
 import cn.yvmou.ylib.logger.Logger;
 import cn.yvmou.ylib.scheduler.TestScheduler;
 import net.kyori.adventure.bossbar.BossBar;
+import net.kyori.adventure.key.Key;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.KeybindComponent;
+import net.kyori.adventure.text.TextComponent;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Server;
 import org.bukkit.boss.BarColor;
@@ -191,6 +196,55 @@ class BossBarServiceImplTest {
         assertEquals(0, service.trackedPlayerCount());
         assertEquals(dispatchesBeforeStop, scheduler.dispatches().size());
         verify(player, never()).hideBossBar(any(BossBar.class));
+        HandlerList.unregisterAll();
+    }
+
+    @Test
+    void bedrockHudFrameUsesRawFontAndEmptyKeybindToBypassCraftEngineBossBarLayout() {
+        Plugin plugin = mock(Plugin.class);
+        Server server = mock(Server.class);
+        PluginManager pm = mock(PluginManager.class);
+        when(plugin.isEnabled()).thenReturn(true);
+        when(plugin.getServer()).thenReturn(server);
+        when(server.getPluginManager()).thenReturn(pm);
+
+        TestScheduler scheduler = TestScheduler.immediate().folia(true);
+        BossBarServiceImpl service = new BossBarServiceImpl(plugin, () -> scheduler, mock(Logger.class), () -> false);
+
+        UUID pid = UUID.randomUUID();
+        AdventurePlayer player = mock(AdventurePlayer.class);
+        when(player.getUniqueId()).thenReturn(pid);
+        when(player.isOnline()).thenReturn(true);
+        when(server.getPlayer(pid)).thenReturn(player);
+
+        List<BossBar> shownBars = new ArrayList<BossBar>();
+        doAnswer(inv -> {
+            shownBars.add(inv.getArgument(0));
+            return null;
+        }).when(player).showBossBar(any(BossBar.class));
+
+        String frame = BedrockHudCodec.encodeSeason(BedrockHudCodec.SEASON_SUMMER, "星启二年", "夏季", " 第64日");
+        service.show(player, "season", frame, 1.0f, BedrockHudCodec.CHANNEL_COLOR, BedrockHudCodec.CHANNEL_OVERLAY);
+        assertEquals(1, shownBars.size());
+
+        Component name = shownBars.get(0).name();
+        assertTrue(name instanceof TextComponent);
+        assertEquals(frame, ((TextComponent) name).content());
+        assertEquals(Key.key("pthud", "raw"), name.font());
+        assertEquals(1, name.children().size());
+        assertTrue(name.children().get(0) instanceof KeybindComponent);
+        assertEquals("", ((KeybindComponent) name.children().get(0)).keybind());
+
+        // 原地更新仍保持透传包装
+        String updatedFrame = BedrockHudCodec.encodeMana(BedrockHudCodec.MANA_STATE_HOT, true, "84/120", "+4.5/s");
+        assertTrue(service.update(player, "season", updatedFrame, 0.7f));
+        Component updated = shownBars.get(0).name();
+        assertEquals(updatedFrame, ((TextComponent) updated).content());
+        assertEquals(Key.key("pthud", "raw"), updated.font());
+        assertEquals(1, updated.children().size());
+        assertTrue(updated.children().get(0) instanceof KeybindComponent);
+
+        service.shutdown();
         HandlerList.unregisterAll();
     }
 }
