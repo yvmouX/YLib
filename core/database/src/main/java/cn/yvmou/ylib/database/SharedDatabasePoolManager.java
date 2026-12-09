@@ -442,7 +442,7 @@ public final class SharedDatabasePoolManager {
 
         @NotNull
         String displayLabel() {
-            return type.name() + " " + host + ":" + port + "/" + database + " (user=" + username + ")";
+            return host + ":" + port + "/" + database + " (user=" + username + ")";
         }
 
         @Override
@@ -575,8 +575,8 @@ public final class SharedDatabasePoolManager {
             if (connectionProviderOverride == null && !driverLoaded) {
                 synchronized (initLock) {
                     if (!driverLoaded) {
-                        loadDriver(DatabaseImpl.driverClassFor(baseConfig.getType()));
-                        this.jdbcUrl = DatabaseImpl.buildJdbcUrl(baseConfig);
+                        loadDriver(driverClassFor(baseConfig.getType()));
+                        this.jdbcUrl = buildJdbcUrl(baseConfig);
                         this.driverLoaded = true;
                     }
                 }
@@ -611,9 +611,18 @@ public final class SharedDatabasePoolManager {
             boolean broken = false;
             try {
                 return work.apply(entry.connection);
-            } catch (SQLException ex) {
-                broken = !isAlive(entry.connection);
-                throw ex;
+            } catch (Throwable ex) {
+                broken = (ex instanceof Error) || !isAlive(entry.connection);
+                if (ex instanceof SQLException) {
+                    throw (SQLException) ex;
+                }
+                if (ex instanceof RuntimeException) {
+                    throw (RuntimeException) ex;
+                }
+                if (ex instanceof Error) {
+                    throw (Error) ex;
+                }
+                throw new SQLException("Database operation failed", ex);
             } finally {
                 try {
                     if (broken) {
@@ -629,15 +638,25 @@ public final class SharedDatabasePoolManager {
 
         <T> T inTransaction(@NotNull DatabaseConfig callerConfig, @NotNull SqlFunction<T> work) throws SQLException {
             PooledConnection entry = borrow(callerConfig);
+            boolean[] dirty = new boolean[]{false};
             boolean broken = false;
             try {
-                return runTransaction(entry.connection, work);
-            } catch (SQLException ex) {
-                broken = !isAlive(entry.connection);
-                throw ex;
+                return runTransaction(entry.connection, work, dirty);
+            } catch (Throwable ex) {
+                broken = dirty[0] || (ex instanceof Error) || !isAlive(entry.connection);
+                if (ex instanceof SQLException) {
+                    throw (SQLException) ex;
+                }
+                if (ex instanceof RuntimeException) {
+                    throw (RuntimeException) ex;
+                }
+                if (ex instanceof Error) {
+                    throw (Error) ex;
+                }
+                throw new SQLException("Transaction failed", ex);
             } finally {
                 try {
-                    if (broken) {
+                    if (broken || dirty[0]) {
                         closeQuietly(entry.connection);
                     } else {
                         release(entry);
@@ -892,7 +911,7 @@ public final class SharedDatabasePoolManager {
                     return;
                 }
                 if (connectionProviderOverride == null) {
-                    loadDriver(DatabaseImpl.driverClassFor(DatabaseType.SQLITE));
+                    loadDriver(driverClassFor(DatabaseType.SQLITE));
                     File file = config.getSqliteFile();
                     if (file == null) {
                         throw new SQLException("SQLite file must not be null");
@@ -924,7 +943,17 @@ public final class SharedDatabasePoolManager {
                     throw new SQLException("SQLite database is closed");
                 }
                 Connection conn = ensureConnectionLocked();
-                return runTransaction(conn, work);
+                boolean[] dirty = new boolean[]{false};
+                try {
+                    return runTransaction(conn, work, dirty);
+                } finally {
+                    if (dirty[0]) {
+                        closeQuietly(conn);
+                        if (this.connection == conn) {
+                            this.connection = null;
+                        }
+                    }
+                }
             }
         }
 
@@ -978,7 +1007,32 @@ public final class SharedDatabasePoolManager {
 
     // ==================== 公共 JDBC 辅助方法 ====================
 
-    private static <T> T runTransaction(@NotNull Connection conn, @NotNull SqlFunction<T> work) throws SQLException {
+    @NotNull
+    static String driverClassFor(@NotNull DatabaseType type) {
+        switch (type) {
+            case MARIADB:
+                return "org.mariadb.jdbc.Driver";
+            case MYSQL:
+                return "com.mysql.cj.jdbc.Driver";
+            case SQLITE:
+            default:
+                return "org.sqlite.JDBC";
+        }
+    }
+
+    @NotNull
+    static String buildJdbcUrl(@NotNull DatabaseConfig config) {
+        String scheme = config.getType() == DatabaseType.MARIADB ? "jdbc:mariadb://" : "jdbc:mysql://";
+        String params = config.getParameters();
+        return scheme + config.getHost() + ":" + config.getPort() + "/" + config.getDatabase()
+                + (params.isEmpty() ? "" : "?" + params);
+    }
+
+    private static <T> T runTransaction(
+            @NotNull Connection conn,
+            @NotNull SqlFunction<T> work,
+            @Nullable boolean[] connectionDirty
+    ) throws SQLException {
         boolean prevAutoCommit = conn.getAutoCommit();
         conn.setAutoCommit(false);
         try {
@@ -988,7 +1042,10 @@ public final class SharedDatabasePoolManager {
         } catch (Throwable ex) {
             try {
                 conn.rollback();
-            } catch (SQLException suppressed) {
+            } catch (Throwable suppressed) {
+                if (connectionDirty != null) {
+                    connectionDirty[0] = true;
+                }
                 ex.addSuppressed(suppressed);
             }
             if (ex instanceof SQLException) {
@@ -997,11 +1054,17 @@ public final class SharedDatabasePoolManager {
             if (ex instanceof RuntimeException) {
                 throw (RuntimeException) ex;
             }
+            if (ex instanceof Error) {
+                throw (Error) ex;
+            }
             throw new SQLException("Transaction failed", ex);
         } finally {
             try {
                 conn.setAutoCommit(prevAutoCommit);
-            } catch (SQLException ignored) {
+            } catch (Throwable resetFailed) {
+                if (connectionDirty != null) {
+                    connectionDirty[0] = true;
+                }
             }
         }
     }

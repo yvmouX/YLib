@@ -2,7 +2,7 @@ package cn.yvmou.ylib.messaging;
 
 import cn.yvmou.ylib.database.Database;
 import cn.yvmou.ylib.database.DatabaseConfig;
-import cn.yvmou.ylib.database.DatabaseImpl;
+import cn.yvmou.ylib.database.SharedDatabasePoolManager;
 import cn.yvmou.ylib.scheduler.TestScheduler;
 import org.bukkit.Server;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -101,7 +101,8 @@ class CrossServerBusTest {
                 .build();
         TestScheduler scheduler = TestScheduler.immediate();
 
-        try (Database db = new DatabaseImpl(dbCfg, null)) {
+        SharedDatabasePoolManager dbManager = new SharedDatabasePoolManager();
+        try (Database db = dbManager.createDatabase("TestBus", dbCfg, null)) {
             db.open();
             CrossServerConfig cfgA = CrossServerConfig.mysqlPoll("server-a")
                     .channelPrefix("yess:")

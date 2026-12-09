@@ -1,5 +1,6 @@
 package cn.yvmou.ylib.menu.internal;
 
+import cn.yvmou.ylib.ServerType;
 import cn.yvmou.ylib.menu.ClickContext;
 import cn.yvmou.ylib.menu.ClickHandler;
 import cn.yvmou.ylib.menu.ClickType;
@@ -10,6 +11,7 @@ import cn.yvmou.ylib.menu.MenuDefinition;
 import cn.yvmou.ylib.menu.MenuSession;
 import cn.yvmou.ylib.menu.MenuTemplate;
 import cn.yvmou.ylib.menu.MenuView;
+import cn.yvmou.ylib.runtime.SharedEventBridge;
 import org.bukkit.Bukkit;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
@@ -46,6 +48,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 /**
  * 菜单注册表与事件派发器（支持多插件隔离与共享运行时单监听器模式）。
@@ -218,12 +221,12 @@ public final class MenuRegistry implements Listener {
             }
             owner = PLUGINS.remove(removed);
         }
-        closeViewsForDefinition(owner, removed);
+        closeViewsForDefinition(owner, removed, false);
         MenuSession.clearForMenuKeys(Collections.singletonList(removed.key()));
         return true;
     }
 
-    private static void closeViewsForDefinition(@Nullable Plugin owner, @Nullable MenuDefinition removed) {
+    private static void closeViewsForDefinition(@Nullable Plugin owner, @Nullable MenuDefinition removed, boolean shuttingDown) {
         if (removed == null) {
             return;
         }
@@ -245,11 +248,61 @@ public final class MenuRegistry implements Listener {
                     }
                 }
             };
-            if (MenuScheduler.injected(owner)) {
+            if (shuttingDown) {
+                closeViewOnShutdown(owner, viewer, closeTask);
+            } else if (MenuScheduler.injected(owner)) {
                 MenuScheduler.runNextTick(owner, viewer, closeTask);
             } else {
                 closeTask.run();
             }
+        }
+    }
+
+    /**
+     * 插件卸载时关闭玩家界面：严禁调度到正在停用的 {@code owner} 插件（会被立即取消），
+     * 在 Folia/Canvas 共享运行时下通过仍在线的 {@code YLibPlugin} 实体调度器安全切回实体线程，
+     * 在 Paper/Spigot/单测环境下直接同步执行 {@code closeInventory()}。
+     */
+    private static void closeViewOnShutdown(@Nullable Plugin owner, Player viewer, Runnable closeTask) {
+        ServerType serverType = ServerType.detectServerType();
+        if (serverType == ServerType.FOLIA || serverType == ServerType.CANVAS) {
+            Plugin shared = SharedEventBridge.getSharedPlugin();
+            if (shared != null && shared != owner && isPluginEnabledSafe(shared)) {
+                if (scheduleViaEntityScheduler(shared, viewer, closeTask)) {
+                    return;
+                }
+            }
+        }
+        closeTask.run();
+    }
+
+    private static boolean isPluginEnabledSafe(Plugin plugin) {
+        try {
+            return plugin.isEnabled();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean scheduleViaEntityScheduler(Plugin sharedPlugin, Player viewer, final Runnable task) {
+        try {
+            Method getScheduler = viewer.getClass().getMethod("getScheduler");
+            Object entityScheduler = getScheduler.invoke(viewer);
+            if (entityScheduler == null) {
+                return false;
+            }
+            Method runMethod = entityScheduler.getClass().getMethod(
+                    "run", Plugin.class, Consumer.class, Runnable.class);
+            Consumer<Object> adapter = new Consumer<Object>() {
+                @Override
+                public void accept(Object ignored) {
+                    task.run();
+                }
+            };
+            runMethod.invoke(entityScheduler, sharedPlugin, adapter, null);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -555,11 +608,11 @@ public final class MenuRegistry implements Listener {
                 }
             }
         }
+        MenuScheduler.clear(plugin);
         for (MenuDefinition def : removedDefs) {
-            closeViewsForDefinition(plugin, def);
+            closeViewsForDefinition(plugin, def, true);
         }
         MenuSession.clearForMenuKeys(removedSessionKeys);
-        MenuScheduler.clear(plugin);
         MenuLog.clear(plugin);
         MenuActionsHolder.clear(plugin);
     }

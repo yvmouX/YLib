@@ -418,11 +418,21 @@ public final class YLib {
     @NotNull
     public Database createDatabase(@NotNull DatabaseConfig config) {
         Database db = services.createDatabase(plugin, config, logger);
+        pruneClosedDatabases();
         trackedDatabases.add(db);
-        if (database == null) {
-            database = db;
+        Database current = this.database;
+        if (current == null || !current.isOpen()) {
+            this.database = db;
         }
         return db;
+    }
+
+    private void pruneClosedDatabases() {
+        for (Database existing : trackedDatabases) {
+            if (!existing.isOpen()) {
+                trackedDatabases.remove(existing);
+            }
+        }
     }
 
     @NotNull
@@ -476,11 +486,21 @@ public final class YLib {
     public CrossServerBus createCrossServerBus(@NotNull CrossServerConfig config, @Nullable Database databaseOverride) {
         CrossServerBus bus = services.createCrossServerBus(
                 plugin, config, getScheduler(), databaseOverride, logger);
+        pruneStoppedBuses();
         trackedBuses.add(bus);
-        if (crossServerBus == null) {
-            crossServerBus = bus;
+        CrossServerBus current = this.crossServerBus;
+        if (current == null || !current.isRunning()) {
+            this.crossServerBus = bus;
         }
         return bus;
+    }
+
+    private void pruneStoppedBuses() {
+        for (CrossServerBus existing : trackedBuses) {
+            if (!existing.isRunning()) {
+                trackedBuses.remove(existing);
+            }
+        }
     }
 
     @NotNull

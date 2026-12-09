@@ -14,14 +14,20 @@ import cn.yvmou.ylib.menu.MenuBuilder;
 import cn.yvmou.ylib.menu.MenuConfigException;
 import cn.yvmou.ylib.menu.MenuTemplate;
 import cn.yvmou.ylib.menu.Menus;
+import cn.yvmou.ylib.messaging.CrossServerBus;
+import cn.yvmou.ylib.messaging.CrossServerConfig;
 import cn.yvmou.ylib.runtime.SharedEventBridge;
 import cn.yvmou.ylib.scheduler.TestScheduler;
 import cn.yvmou.ylib.scheduler.UniversalTask;
+import org.bukkit.Bukkit;
 import org.bukkit.Material;
+import org.bukkit.Server;
 import org.bukkit.entity.Player;
 import org.bukkit.event.player.AsyncPlayerChatEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.server.PluginDisableEvent;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginDescriptionFile;
 import org.junit.jupiter.api.AfterEach;
@@ -29,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
+import java.lang.reflect.Proxy;
 import java.nio.file.Path;
 import java.sql.ResultSet;
 import java.sql.Statement;
@@ -209,6 +216,109 @@ class MultiPluginIsolationTest {
                 "Quit 处理完成后应回收权威客户端画像");
         assertEquals(sessionUuid, ClientProfileService.get().getUnifiedUuid(sessionUuid),
                 "Quit 处理完成后应回收 Unified UUID 绑定");
+    }
+
+    @Test
+    void shutdownImmediatelyClosesOpenMenusWithoutSchedulingOnDisablingPlugin(@TempDir Path tempDir) {
+        ensureTestBukkitServer();
+
+        Plugin pluginA = mockPlugin("MenuPluginA", "1.0.0", new File(tempDir.toFile(), "MenuPluginA"));
+        // 使用 manual 调度器：若 shutdown 误把 closeInventory 排到下一 tick，cancelAllTasks 会把它直接取消导致 closeInventory 永不触发
+        TestScheduler manualSched = TestScheduler.manual();
+        YLib.init(pluginA, manualSched);
+
+        MenuTemplate menuA = simpleMenu("shutdown_close_menu", "ShutdownClose");
+        Menus.register(pluginA, menuA);
+
+        Player viewer = mockPlayer("ViewerA");
+        Menus.open(menuA, viewer);
+        verify(viewer, times(1)).openInventory(any(Inventory.class));
+        verify(viewer, never()).closeInventory();
+
+        YLib.shutdown(pluginA);
+
+        verify(viewer, times(1)).closeInventory();
+    }
+
+    @Test
+    void reloadReplacesClosedDatabaseAndStoppedCrossServerBusReferences(@TempDir Path tempDir) throws Exception {
+        Plugin plugin = mockPlugin("YCalendar", "1.0.0", new File(tempDir.toFile(), "YCalendar"));
+        YLib ctx = YLib.init(plugin, TestScheduler.immediate());
+
+        Database db1 = ctx.createDatabase(DatabaseConfig.sqlite(new File(tempDir.toFile(), "v1.db")).build());
+        db1.open();
+        assertSame(db1, ctx.getDatabase());
+
+        // 模拟 /reload：关闭旧库并创建新库，YLib.getDatabase() 必须更新为新句柄而非停留在已关闭的旧句柄
+        db1.close();
+        assertFalse(db1.isOpen());
+
+        Database db2 = ctx.createDatabase(DatabaseConfig.sqlite(new File(tempDir.toFile(), "v2.db")).build());
+        db2.open();
+        assertSame(db2, ctx.getDatabase());
+        assertTrue(ctx.getDatabase().isOpen());
+
+        // 同样验证 CrossServerBus 停止并重建时刷新引用，且自动沿用新的 db2
+        CrossServerBus bus1 = ctx.createCrossServerBus(CrossServerConfig.mysqlPoll("srv-1").build());
+        bus1.start();
+        assertSame(bus1, ctx.getCrossServerBus());
+        assertTrue(bus1.isRunning());
+
+        bus1.close();
+        assertFalse(bus1.isRunning());
+
+        CrossServerBus bus2 = ctx.createCrossServerBus(CrossServerConfig.mysqlPoll("srv-1").build());
+        bus2.start();
+        assertSame(bus2, ctx.getCrossServerBus());
+        assertTrue(bus2.isRunning());
+
+        YLib.shutdown(plugin);
+        assertFalse(db2.isOpen());
+        assertFalse(bus2.isRunning());
+    }
+
+    private static synchronized void ensureTestBukkitServer() {
+        if (Bukkit.getServer() != null) {
+            return;
+        }
+        Server server = (Server) Proxy.newProxyInstance(
+                MultiPluginIsolationTest.class.getClassLoader(),
+                new Class<?>[]{Server.class},
+                (proxy, method, args) -> {
+                    String name = method.getName();
+                    if ("getLogger".equals(name)) {
+                        return java.util.logging.Logger.getLogger("YLibPluginTest");
+                    }
+                    if ("getName".equals(name)) {
+                        return "YLibPluginTest";
+                    }
+                    if ("toString".equals(name)) {
+                        return "YLibPluginTestServer";
+                    }
+                    if ("createInventory".equals(name)) {
+                        Inventory inv = mock(Inventory.class);
+                        if (args != null && args.length > 0 && args[0] instanceof InventoryHolder) {
+                            when(inv.getHolder()).thenReturn((InventoryHolder) args[0]);
+                        }
+                        when(inv.getSize()).thenReturn(Integer.valueOf(9));
+                        return inv;
+                    }
+                    Class<?> ret = method.getReturnType();
+                    if (!ret.isPrimitive()) {
+                        return null;
+                    }
+                    if (ret == boolean.class) return Boolean.FALSE;
+                    if (ret == int.class) return Integer.valueOf(0);
+                    if (ret == long.class) return Long.valueOf(0L);
+                    if (ret == float.class) return Float.valueOf(0F);
+                    if (ret == double.class) return Double.valueOf(0D);
+                    if (ret == char.class) return Character.valueOf('\0');
+                    if (ret == byte.class) return Byte.valueOf((byte) 0);
+                    if (ret == short.class) return Short.valueOf((short) 0);
+                    return null;
+                }
+        );
+        Bukkit.setServer(server);
     }
 
     private static Plugin mockPlugin(String name, String version, File dataFolder) {

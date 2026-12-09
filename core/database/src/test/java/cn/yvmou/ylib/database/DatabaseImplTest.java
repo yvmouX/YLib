@@ -38,7 +38,8 @@ class DatabaseImplTest {
         DatabaseConfig cfg = DatabaseConfig.sqlite(tempDir.resolve("test.db").toFile())
                 .tablePrefix("ylib_")
                 .build();
-        try (Database db = new DatabaseImpl(cfg, null)) {
+        SharedDatabasePoolManager mgr = new SharedDatabasePoolManager();
+        try (Database db = mgr.createDatabase("Test", cfg, null)) {
             db.open();
             assertTrue(db.isOpen());
             assertTrue(db.isSqlite());
@@ -83,7 +84,8 @@ class DatabaseImplTest {
     @Test
     void sqliteMultiThreadConcurrentWritesSucceed() throws Exception {
         DatabaseConfig cfg = DatabaseConfig.sqlite(tempDir.resolve("concurrent.db").toFile()).build();
-        try (Database db = new DatabaseImpl(cfg, null)) {
+        SharedDatabasePoolManager mgr = new SharedDatabasePoolManager();
+        try (Database db = mgr.createDatabase("Test", cfg, null)) {
             db.open();
             db.execute(conn -> {
                 try (Statement st = conn.createStatement()) {
@@ -136,7 +138,8 @@ class DatabaseImplTest {
                 .build();
         TestScheduler scheduler = TestScheduler.immediate();
 
-        try (Database db = new DatabaseImpl(cfg, null)) {
+        SharedDatabasePoolManager mgr = new SharedDatabasePoolManager();
+        try (Database db = mgr.createDatabase("Test", cfg, null)) {
             db.open();
 
             // 1. 首次迁移应用 v1 + v2，支持 {prefix} 替换与命名空间隔离
@@ -212,10 +215,11 @@ class DatabaseImplTest {
         final AtomicInteger activeBorrows = new AtomicInteger();
         final AtomicInteger peakConcurrent = new AtomicInteger();
 
-        try (DatabaseImpl db = new DatabaseImpl(cfg, null, () -> {
+        SharedDatabasePoolManager mgr = new SharedDatabasePoolManager(System::currentTimeMillis, c -> {
             createdConnections.incrementAndGet();
             return DriverManager.getConnection(memUrl);
-        })) {
+        });
+        try (Database db = mgr.createDatabase("Test", cfg, null)) {
             db.open();
 
             // 1. 2 个线程占满全部 2 个许可时，第 3 个线程应在 borrowTimeoutMs 后超时抛出 SQLException
@@ -275,7 +279,8 @@ class DatabaseImplTest {
         DatabaseConfig cfg = DatabaseConfig.sqlite(tempDir.resolve("concurrent_mig.db").toFile())
                 .tablePrefix("yess_")
                 .build();
-        try (Database db = new DatabaseImpl(cfg, null)) {
+        SharedDatabasePoolManager mgr = new SharedDatabasePoolManager();
+        try (Database db = mgr.createDatabase("Test", cfg, null)) {
             db.open();
 
             // 模拟多服并发启动：在步骤执行期间另一台服务器已经抢先写入 (namespace, version) 行
@@ -343,14 +348,14 @@ class DatabaseImplTest {
 
         assertEquals(DatabaseType.MARIADB, cfg.getType());
         assertEquals(750L, cfg.getValidationIntervalMs());
-        assertEquals("org.mariadb.jdbc.Driver", DatabaseImpl.driverClassFor(cfg.getType()));
-        assertTrue(DatabaseImpl.buildJdbcUrl(cfg).startsWith("jdbc:mariadb://10.0.0.2:3307/quests?"));
+        assertEquals("org.mariadb.jdbc.Driver", SharedDatabasePoolManager.driverClassFor(cfg.getType()));
+        assertTrue(SharedDatabasePoolManager.buildJdbcUrl(cfg).startsWith("jdbc:mariadb://10.0.0.2:3307/quests?"));
 
-        DatabaseImpl mariaDb = new DatabaseImpl(cfg, null);
+        Database mariaDb = new SharedDatabasePoolManager().createDatabase("Test", cfg, null);
         assertTrue(mariaDb.isMariaDb());
         assertFalse(mariaDb.isMysql());
         assertTrue(mariaDb.isMysqlCompatible());
-        assertEquals("MariaDB 10.0.0.2:3307/quests", mariaDb.describe());
+        assertEquals("MariaDB 10.0.0.2:3307/quests (shared)", mariaDb.describe());
 
         // YAML section 解析支持 mariadb 节与 validation-interval-ms
         org.bukkit.configuration.file.YamlConfiguration yaml = new org.bukkit.configuration.file.YamlConfiguration();
@@ -401,10 +406,11 @@ class DatabaseImplTest {
                 .validationIntervalMs(500L)
                 .build();
 
-        try (DatabaseImpl db = new DatabaseImpl(cfg, null, () -> {
+        SharedDatabasePoolManager mgr = new SharedDatabasePoolManager(nowMs::get, c -> {
             int id = createdCount.incrementAndGet();
             return stubValidatingConnection(id, isValidCalls, nextIsValidResult);
-        }, nowMs::get)) {
+        });
+        try (Database db = mgr.createDatabase("Test", cfg, null)) {
             db.open();
             assertEquals(1, createdCount.get());
             assertEquals(0, isValidCalls.get());
@@ -441,8 +447,9 @@ class DatabaseImplTest {
                 .poolSize(1)
                 .validationIntervalMs(0L)
                 .build();
-        try (DatabaseImpl db = new DatabaseImpl(alwaysValidateCfg, null,
-                () -> stubValidatingConnection(1, isValidCalls, nextIsValidResult), nowMs::get)) {
+        SharedDatabasePoolManager alwaysMgr = new SharedDatabasePoolManager(nowMs::get,
+                c -> stubValidatingConnection(1, isValidCalls, nextIsValidResult));
+        try (Database db = alwaysMgr.createDatabase("Test", alwaysValidateCfg, null)) {
             db.open();
             db.withConnection(Connection::getSchema);
             db.withConnection(Connection::getSchema);

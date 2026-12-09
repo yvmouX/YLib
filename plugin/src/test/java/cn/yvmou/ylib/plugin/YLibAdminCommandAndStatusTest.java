@@ -141,7 +141,8 @@ class YLibAdminCommandAndStatusTest {
         assertTrue(joined.contains("1c43ca6"));
         assertTrue(joined.contains("FOLIA"));
         assertTrue(joined.contains("YForge(2.1.0), YMenu(1.4.0)"));
-        assertTrue(joined.contains("127.0.0.1:3306/minecraft@root"));
+        assertTrue(joined.contains("[MYSQL] 127.0.0.1:3306/minecraft@root"));
+        assertFalse(joined.contains("[MYSQL] MYSQL"));
         assertTrue(joined.contains("2 active"));
         assertTrue(joined.contains("3 idle"));
         assertTrue(joined.contains("5 total"));

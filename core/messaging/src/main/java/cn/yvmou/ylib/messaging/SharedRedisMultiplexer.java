@@ -504,14 +504,21 @@ public final class SharedRedisMultiplexer {
                 anyDelivered = true;
                 final BusMessage msg = new BusMessage(
                         logicalChannel, decoded.sourceServer, decoded.payload, decoded.timestamp);
-                reg.scheduler.runAsync(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (reg.active.get()) {
-                            reg.dispatcher.accept(msg);
+                try {
+                    reg.scheduler.runAsync(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (reg.active.get()) {
+                                reg.dispatcher.accept(msg);
+                            }
                         }
+                    });
+                } catch (Throwable ex) {
+                    if (reg.logger != null) {
+                        reg.logger.warn("[YLib-RedisMux] Failed to dispatch message to plugin "
+                                + reg.ownerPluginName + " on channel " + logicalChannel + ": " + ex.getMessage());
                     }
-                });
+                }
             }
             if (anyDelivered) {
                 receivedCount.incrementAndGet();

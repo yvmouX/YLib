@@ -186,6 +186,98 @@ class SharedRedisMultiplexerTest {
         }
     }
 
+    @Test
+    void throwingPluginSchedulerDoesNotDropSiblingDeliveryOrDisconnectSharedSocket() throws Exception {
+        final AtomicBoolean serverRunning = new AtomicBoolean(true);
+        final AtomicInteger acceptedSubConns = new AtomicInteger(0);
+        final AtomicInteger acceptedPubConns = new AtomicInteger(0);
+        final Map<OutputStream, Set<String>> subscriberPatterns = new ConcurrentHashMap<OutputStream, Set<String>>();
+        final List<String> psubscribed = new CopyOnWriteArrayList<String>();
+        final List<String> punsubscribed = new CopyOnWriteArrayList<String>();
+        final CountDownLatch subscribedLatch = new CountDownLatch(1);
+        final CountDownLatch dummyUnsub = new CountDownLatch(1);
+
+        try (final ServerSocket serverSocket = new ServerSocket(0)) {
+            int port = serverSocket.getLocalPort();
+            Thread acceptThread = new Thread(() -> {
+                while (serverRunning.get()) {
+                    try {
+                        final Socket client = serverSocket.accept();
+                        Thread handler = new Thread(() -> handleMockResp2(
+                                client,
+                                acceptedSubConns,
+                                acceptedPubConns,
+                                subscriberPatterns,
+                                psubscribed,
+                                punsubscribed,
+                                subscribedLatch,
+                                dummyUnsub
+                        ));
+                        handler.setDaemon(true);
+                        handler.start();
+                    } catch (IOException ignored) {
+                    }
+                }
+            }, "Mock-Mux-FaultIsolation");
+            acceptThread.setDaemon(true);
+            acceptThread.start();
+
+            SharedRedisMultiplexer localMux = new SharedRedisMultiplexer();
+            SharedRedisMultiplexer remoteMux = new SharedRedisMultiplexer();
+
+            // 故障插件的调度器模拟 IllegalPluginAccessException（插件正在卸载时调度抛异常）
+            TestScheduler throwingScheduler = new TestScheduler() {
+                @Override
+                public cn.yvmou.ylib.scheduler.UniversalTask runAsync(Runnable runnable) {
+                    throw new IllegalStateException("Plugin attempted to register task while disabled");
+                }
+            };
+            TestScheduler healthyScheduler = TestScheduler.immediate();
+
+            CrossServerConfig localCfg = CrossServerConfig.redis("survival-1", "127.0.0.1", port)
+                    .channelPrefix("yess:").build();
+            CrossServerConfig remoteCfg = CrossServerConfig.redis("survival-2", "127.0.0.1", port)
+                    .channelPrefix("yess:").build();
+
+            // 故障插件排在健康插件之前注册同一前缀，验证遍历时不会中断同组兄弟插件投递
+            RedisCrossServerBus brokenBus = new RedisCrossServerBus(localMux, "BrokenPlugin", localCfg, throwingScheduler, null);
+            RedisCrossServerBus healthyBus = new RedisCrossServerBus(localMux, "HealthyPlugin", localCfg, healthyScheduler, null);
+            RedisCrossServerBus remoteBus = new RedisCrossServerBus(remoteMux, "Remote", remoteCfg, healthyScheduler, null);
+
+            try {
+                List<String> healthyPayloads = new CopyOnWriteArrayList<String>();
+                CountDownLatch twoMessagesDelivered = new CountDownLatch(2);
+                brokenBus.subscribe("ping", m -> {});
+                healthyBus.subscribe("ping", m -> {
+                    healthyPayloads.add(m.getPayload());
+                    twoMessagesDelivered.countDown();
+                });
+
+                brokenBus.start();
+                healthyBus.start();
+                assertTrue(subscribedLatch.await(5, TimeUnit.SECONDS));
+                assertEquals(1, acceptedSubConns.get(), "Local multiplexer must use 1 shared subscribe socket");
+
+                remoteBus.start();
+                int subConnsBeforePublish = acceptedSubConns.get();
+
+                remoteBus.publish("ping", "msg-1");
+                remoteBus.publish("ping", "msg-2");
+
+                assertTrue(twoMessagesDelivered.await(5, TimeUnit.SECONDS),
+                        "Healthy sibling must receive both messages despite broken scheduler, saw: " + healthyPayloads);
+                assertEquals(Arrays.asList("msg-1", "msg-2"), healthyPayloads);
+                assertTrue(acceptedSubConns.get() <= 2 && acceptedSubConns.get() >= subConnsBeforePublish,
+                        "Shared subscribe socket must remain intact without reconnecting, saw: " + acceptedSubConns.get());
+                assertTrue(localMux.snapshot().endpoints().get(0).subscribeConnected());
+            } finally {
+                localMux.shutdownAll();
+                remoteMux.shutdownAll();
+                serverRunning.set(false);
+            }
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private static void handleMockResp2(
             Socket client,

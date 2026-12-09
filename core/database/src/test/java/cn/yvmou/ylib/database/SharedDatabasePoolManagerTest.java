@@ -66,6 +66,7 @@ class SharedDatabasePoolManagerTest {
         assertEquals(15, stats.leaseCount());
         assertEquals(15, stats.attachedPlugins().size());
         assertEquals(8, stats.maxPoolSize());
+        assertEquals("127.0.0.1:3306/word_server (user=mcuser)", stats.fingerprint());
         assertFalse(stats.fingerprint().contains("secret"), "Snapshot must never expose passwords");
 
         // 各插件独立保留自己的 tablePrefix
@@ -264,6 +265,116 @@ class SharedDatabasePoolManagerTest {
 
         dbB.close();
         assertEquals(0, manager.snapshot().totalSqliteDatabases());
+    }
+
+    @Test
+    void dirtyOrDeadConnectionOnTransactionFailureIsClosedInsteadOfReturnedToSharedPool() throws Exception {
+        AtomicInteger created = new AtomicInteger();
+        AtomicInteger closed = new AtomicInteger();
+        AtomicBoolean failRollback = new AtomicBoolean(false);
+        AtomicBoolean failResetAutoCommit = new AtomicBoolean(false);
+        AtomicBoolean connValid = new AtomicBoolean(true);
+
+        SharedDatabasePoolManager manager = new SharedDatabasePoolManager(System::currentTimeMillis, cfg -> {
+            int id = created.incrementAndGet();
+            return controllableTxConnection(id, closed, failRollback, failResetAutoCommit, connValid);
+        });
+
+        DatabaseConfig cfg = DatabaseConfig.mysql("127.0.0.1", 3306, "tx_db", "u", "p")
+                .poolSize(4)
+                .build();
+        Database pluginA = manager.createDatabase("PluginA", cfg, null);
+        Database pluginB = manager.createDatabase("PluginB", cfg, null);
+        pluginA.open();
+        pluginB.open();
+        assertEquals(1, created.get());
+        assertEquals(1, manager.snapshot().totalIdleMysqlConnections());
+
+        // 1. 事务抛 RuntimeException 且 rollback() 失败 -> 连接必须关闭而非归还池中
+        failRollback.set(true);
+        assertThrows(IllegalStateException.class, () -> pluginA.inTransaction(conn -> {
+            throw new IllegalStateException("business runtime failure");
+        }));
+        assertEquals(1, closed.get(), "Connection whose rollback failed must be closed");
+        assertEquals(0, manager.snapshot().totalIdleMysqlConnections(), "Dirty connection must not be pooled");
+
+        // 下一个插件借用获得全新健康连接（conn-2）
+        failRollback.set(false);
+        assertEquals("conn-2", pluginB.withConnection(Connection::getSchema));
+        assertEquals(2, created.get());
+        assertEquals(1, manager.snapshot().totalIdleMysqlConnections());
+
+        // 2. 事务成功 commit 但 setAutoCommit(true) 重置失败 -> 停留在 autoCommit=false 的脏连接必须关闭丢弃
+        failResetAutoCommit.set(true);
+        assertEquals("ok", pluginA.inTransaction(conn -> "ok"));
+        assertEquals(2, closed.get(), "Connection whose setAutoCommit reset failed must be closed");
+        assertEquals(0, manager.snapshot().totalIdleMysqlConnections(), "autoCommit=false dirty connection must not be pooled");
+
+        // 3. 事务抛 RuntimeException 且底层连接已失效（isValid=false）-> 必须关闭丢弃
+        failResetAutoCommit.set(false);
+        assertEquals("conn-3", pluginB.withConnection(Connection::getSchema));
+        connValid.set(false);
+        assertThrows(RuntimeException.class, () -> pluginA.inTransaction(conn -> {
+            throw new RuntimeException("boom on dead conn");
+        }));
+        assertEquals(3, closed.get(), "Dead connection after RuntimeException must be closed");
+        assertEquals(0, manager.snapshot().totalIdleMysqlConnections());
+
+        connValid.set(true);
+        assertEquals("conn-4", pluginB.withConnection(Connection::getSchema));
+
+        pluginA.close();
+        pluginB.close();
+    }
+
+    private static Connection controllableTxConnection(
+            final int id,
+            final AtomicInteger closedCounter,
+            final AtomicBoolean failRollback,
+            final AtomicBoolean failResetAutoCommit,
+            final AtomicBoolean validFlag
+    ) {
+        final AtomicBoolean closed = new AtomicBoolean(false);
+        final AtomicBoolean autoCommit = new AtomicBoolean(true);
+        return (Connection) java.lang.reflect.Proxy.newProxyInstance(
+                Connection.class.getClassLoader(),
+                new Class<?>[]{Connection.class},
+                (proxy, method, args) -> {
+                    String name = method.getName();
+                    if ("isClosed".equals(name)) {
+                        return closed.get();
+                    }
+                    if ("close".equals(name)) {
+                        if (closed.compareAndSet(false, true)) {
+                            closedCounter.incrementAndGet();
+                        }
+                        return null;
+                    }
+                    if ("isValid".equals(name)) {
+                        return !closed.get() && validFlag.get();
+                    }
+                    if ("getSchema".equals(name)) {
+                        return "conn-" + id;
+                    }
+                    if ("getAutoCommit".equals(name)) {
+                        return autoCommit.get();
+                    }
+                    if ("setAutoCommit".equals(name)) {
+                        boolean target = ((Boolean) args[0]).booleanValue();
+                        if (target && failResetAutoCommit.get()) {
+                            throw new SQLException("simulated setAutoCommit(true) failure");
+                        }
+                        autoCommit.set(target);
+                        return null;
+                    }
+                    if ("rollback".equals(name)) {
+                        if (failRollback.get()) {
+                            throw new SQLException("simulated rollback failure");
+                        }
+                        return null;
+                    }
+                    return null;
+                });
     }
 
     private static Connection stubConnection(final int id, final AtomicInteger closedCounter) {
