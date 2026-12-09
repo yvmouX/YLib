@@ -1,6 +1,7 @@
 package cn.yvmou.ylib.dialog.spi;
 
 import cn.yvmou.ylib.dialog.DialogAfterAction;
+import cn.yvmou.ylib.dialog.DialogBody;
 import cn.yvmou.ylib.dialog.DialogButton;
 import cn.yvmou.ylib.dialog.DialogInput;
 import cn.yvmou.ylib.dialog.DialogResponse;
@@ -173,5 +174,71 @@ class PaperDialogBackendTest {
         PaperDialogBackend.playSoundQuietly(player, "off");
         PaperDialogBackend.playSoundQuietly(player, null);
         verify(player, never()).playSound(any(Location.class), anyString(), anyFloat(), anyFloat());
+    }
+
+    @Test
+    void resolvesCompactItemDescriptionWidthAutomaticallyAndRespectsExplicitWidth() {
+        // 1. 短中文 + 星号（含 MiniMessage 标签）自动剥离并估算紧凑宽度，不继承 340px 默认大宽度
+        DialogBody shortBody = DialogBody.item("NETHER_STAR")
+                .description("<bold><#FFD166>★ 传说</#FFD166></bold>")
+                .build();
+        Component shortComp = PaperDialogBackend.renderComponent(shortBody.description(), PASSTHROUGH);
+        int shortWidth = PaperDialogBackend.resolveItemDescriptionWidth(shortBody, shortComp, 340);
+        // "★ 传说" = 7 + 3 + 8 + 8 = 26，+ 6 = 32 -> 钳制到最小值 50
+        assertEquals(50, shortWidth);
+
+        // 2. 混排宽度（星号 7px + 空格 3px + CJK 8px + ASCII 5px + 余量 6px）
+        DialogBody mixedBody = DialogBody.item("DIAMOND_SWORD")
+                .description("<bold><#FFD166>★★★★★</#FFD166></bold> <#F3F4F6>苍穹裂星剑</#F3F4F6> <#9CA3AF>x1</#9CA3AF>")
+                .build();
+        Component mixedComp = PaperDialogBackend.renderComponent(mixedBody.description(), PASSTHROUGH);
+        int mixedWidth = PaperDialogBackend.resolveItemDescriptionWidth(mixedBody, mixedComp, 340);
+        // "★★★★★ 苍穹裂星剑 x1" = 5*7 + 3 + 5*8 + 3 + 2*5 + 6 = 97
+        assertEquals(97, mixedWidth);
+
+        // 3. 传统 & / § 颜色码在透传模式下也能正确剥离
+        DialogBody legacyBody = DialogBody.item("AMETHYST_SHARD")
+                .description("&6★ &f星辉结晶 &7(3个)")
+                .build();
+        Component legacyComp = PaperDialogBackend.renderComponent(legacyBody.description(), PASSTHROUGH);
+        int legacyWidth = PaperDialogBackend.resolveItemDescriptionWidth(legacyBody, legacyComp, 340);
+        // "★ 星辉结晶 (3个)" = 7 + 3 + 4*8 + 3 + 5 + 5 + 8 + 5 + 6 = 74
+        assertEquals(74, legacyWidth);
+
+        // 4. 多行说明按最长行计算（同时支持 \n 与 <br>）
+        DialogBody multilineBody = DialogBody.item("BOOK")
+                .description("<#FFD166>短题</#FFD166><br><#9CA3AF>这是一段十二个汉字组成的行</#9CA3AF>")
+                .build();
+        Component multilineComp = PaperDialogBackend.renderComponent(multilineBody.description(), PASSTHROUGH);
+        int multilineWidth = PaperDialogBackend.resolveItemDescriptionWidth(multilineBody, multilineComp, 340);
+        // 第 2 行 13 个汉字 * 8 + 6 = 110
+        assertEquals(110, multilineWidth);
+
+        // 5. 超长文本受 [50, Math.min(260, defaultWidth)] 上限钳制
+        String veryLong = "这是一段非常非常长的物品说明文案用来验证自动宽度上限不会超过两百六十像素且遵守默认宽度约束";
+        DialogBody longBody = DialogBody.item("PAPER").description(veryLong).build();
+        Component longComp = PaperDialogBackend.renderComponent(longBody.description(), PASSTHROUGH);
+        assertEquals(260, PaperDialogBackend.resolveItemDescriptionWidth(longBody, longComp, 340));
+        assertEquals(180, PaperDialogBackend.resolveItemDescriptionWidth(longBody, longComp, 180));
+
+        // 6. 调用方显式指定 descriptionWidth > 0 时严格尊重显式值（即使大于 260 或远大于文本本身）
+        DialogBody explicitBody = DialogBody.item("NETHER_STAR")
+                .description("<#FFD166>短标签</#FFD166>", 220)
+                .build();
+        Component explicitComp = PaperDialogBackend.renderComponent(explicitBody.description(), PASSTHROUGH);
+        assertEquals(220, PaperDialogBackend.resolveItemDescriptionWidth(explicitBody, explicitComp, 340));
+
+        DialogBody explicitWideBody = DialogBody.item("NETHER_STAR")
+                .description("<#FFD166>短标签</#FFD166>")
+                .descriptionWidth(310)
+                .build();
+        Component explicitWideComp = PaperDialogBackend.renderComponent(explicitWideBody.description(), PASSTHROUGH);
+        assertEquals(310, PaperDialogBackend.resolveItemDescriptionWidth(explicitWideBody, explicitWideComp, 340));
+
+        // 7. 空串/纯格式码钳制至下限 50px；非标签的 '<' '>' 符号不会被误剥离
+        assertEquals(50, PaperDialogBackend.estimateCompactDescriptionWidth("", 340));
+        assertEquals(50, PaperDialogBackend.estimateCompactDescriptionWidth("&6&l", 340));
+        // "等级 1 < 5 > 0 有效" = 4*8 + 5*5 + 6*3 + 6 = 32 + 25 + 18 + 6 = 81
+        assertEquals(81, PaperDialogBackend.estimateCompactDescriptionWidth("等级 1 < 5 > 0 有效", 340));
     }
 }

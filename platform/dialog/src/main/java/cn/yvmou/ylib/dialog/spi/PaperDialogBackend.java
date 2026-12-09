@@ -25,6 +25,7 @@ import net.kyori.adventure.text.event.ClickCallback;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.minimessage.MiniMessage;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.Sound;
@@ -40,6 +41,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.Executor;
+import java.util.regex.Pattern;
 
 /**
  * Paper / Folia / Canvas 1.21.6–26.3 原生 Dialog 后端实现（Java 21）。
@@ -52,6 +54,15 @@ import java.util.concurrent.Executor;
 public final class PaperDialogBackend implements DialogBackend {
 
     private static final MiniMessage MINI_MESSAGE = MiniMessage.miniMessage();
+    private static final PlainTextComponentSerializer PLAIN_TEXT = PlainTextComponentSerializer.plainText();
+    private static final int ITEM_DESC_MIN_WIDTH = 50;
+    private static final int ITEM_DESC_MAX_AUTO_WIDTH = 260;
+    private static final int ITEM_DESC_LINE_PADDING = 6;
+    private static final Pattern BUKKIT_HEX_PATTERN = Pattern.compile("[&\u00A7][xX](?:[&\u00A7][0-9a-fA-F]){6}");
+    private static final Pattern LEGACY_HEX_PATTERN = Pattern.compile("&?\\{#[0-9a-fA-F]{6}\\}|&#[0-9a-fA-F]{6}");
+    private static final Pattern LEGACY_COLOR_PATTERN = Pattern.compile("[&\u00A7][0-9a-fA-Fk-oK-OrR]");
+    private static final Pattern LINE_BREAK_TAG_PATTERN = Pattern.compile("<(?:br|newline)\\s*/?>", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RESIDUAL_TAG_PATTERN = Pattern.compile("</?[a-zA-Z_!#][^>]*>");
 
     public PaperDialogBackend() {
     }
@@ -179,9 +190,11 @@ public final class PaperDialogBackend implements DialogBackend {
                         .width(body.width())
                         .height(body.height());
                 if (body.description() != null && !body.description().isEmpty()) {
+                    Component descriptionComponent = renderComponent(body.description(), textRenderer);
+                    int descriptionWidth = resolveItemDescriptionWidth(body, descriptionComponent, defaultWidth);
                     itemBody.description(io.papermc.paper.registry.data.dialog.body.DialogBody.plainMessage(
-                            renderComponent(body.description(), textRenderer),
-                            body.descriptionWidthOrDefault(defaultWidth)
+                            descriptionComponent,
+                            descriptionWidth
                     ));
                 }
                 out.add(itemBody.build());
@@ -382,6 +395,81 @@ public final class PaperDialogBackend implements DialogBackend {
             }
         }
         return DialogResponse.of(values);
+    }
+
+    static int resolveItemDescriptionWidth(
+            @NotNull DialogBody body,
+            @NotNull Component renderedDescription,
+            int defaultWidth
+    ) {
+        if (body.descriptionWidth() > 0) {
+            return body.descriptionWidth();
+        }
+        String plain = PLAIN_TEXT.serialize(renderedDescription);
+        return estimateCompactDescriptionWidth(plain, defaultWidth);
+    }
+
+    static int estimateCompactDescriptionWidth(@Nullable String text, int defaultWidth) {
+        int maxWidth = Math.max(ITEM_DESC_MIN_WIDTH, Math.min(ITEM_DESC_MAX_AUTO_WIDTH, defaultWidth));
+        if (text == null || text.isEmpty()) {
+            return ITEM_DESC_MIN_WIDTH;
+        }
+        String stripped = stripFormatting(text);
+        int maxLineWidth = 0;
+        for (String line : stripped.split("\\r?\\n", -1)) {
+            int lineWidth = 0;
+            for (int i = 0; i < line.length(); ) {
+                int cp = line.codePointAt(i);
+                lineWidth += estimateCodePointWidth(cp);
+                i += Character.charCount(cp);
+            }
+            if (lineWidth > maxLineWidth) {
+                maxLineWidth = lineWidth;
+            }
+        }
+        int estimated = maxLineWidth + ITEM_DESC_LINE_PADDING;
+        return Math.max(ITEM_DESC_MIN_WIDTH, Math.min(maxWidth, estimated));
+    }
+
+    @NotNull
+    private static String stripFormatting(@NotNull String raw) {
+        String s = BUKKIT_HEX_PATTERN.matcher(raw).replaceAll("");
+        s = LEGACY_HEX_PATTERN.matcher(s).replaceAll("");
+        s = LEGACY_COLOR_PATTERN.matcher(s).replaceAll("");
+        s = LINE_BREAK_TAG_PATTERN.matcher(s).replaceAll("\n");
+        s = RESIDUAL_TAG_PATTERN.matcher(s).replaceAll("");
+        return s;
+    }
+
+    private static int estimateCodePointWidth(int cp) {
+        if (cp == ' ' || cp == '\t') {
+            return 3;
+        }
+        if (cp < 0x20) {
+            return 0;
+        }
+        if (cp <= 0x7E) {
+            return 5;
+        }
+        if (isWideCodePoint(cp)) {
+            return 8;
+        }
+        return 7;
+    }
+
+    private static boolean isWideCodePoint(int cp) {
+        return cp >= 0x1100 && (
+                cp <= 0x115F
+                        || (cp >= 0x2E80 && cp <= 0xA4CF && cp != 0x303F)
+                        || (cp >= 0xAC00 && cp <= 0xD7A3)
+                        || (cp >= 0xF900 && cp <= 0xFAFF)
+                        || (cp >= 0xFE10 && cp <= 0xFE19)
+                        || (cp >= 0xFE30 && cp <= 0xFE6F)
+                        || (cp >= 0xFF00 && cp <= 0xFF60)
+                        || (cp >= 0xFFE0 && cp <= 0xFFE6)
+                        || (cp >= 0x1F000 && cp <= 0x1FAFF)
+                        || (cp >= 0x20000 && cp <= 0x3FFFD)
+        );
     }
 
     @NotNull

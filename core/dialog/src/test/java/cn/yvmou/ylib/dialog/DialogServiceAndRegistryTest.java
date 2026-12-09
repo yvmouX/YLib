@@ -17,8 +17,10 @@ import org.bukkit.Material;
 import org.bukkit.Server;
 import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.entity.Player;
+import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
+import org.bukkit.inventory.InventoryView;
 import org.bukkit.plugin.Plugin;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -65,6 +67,7 @@ class DialogServiceAndRegistryTest {
         final List<DialogSpec> shown = new ArrayList<DialogSpec>();
         final List<Executor> callbackRunners = new ArrayList<Executor>();
         final AtomicInteger closeCount = new AtomicInteger(0);
+        final List<String> events = new ArrayList<String>();
 
         @Override
         public boolean isAvailable() {
@@ -78,11 +81,13 @@ class DialogServiceAndRegistryTest {
             }
             shown.add(spec);
             callbackRunners.add(callbackRunner);
+            events.add("showDialog");
         }
 
         @Override
         public void close(Player player) {
             closeCount.incrementAndGet();
+            events.add("closeDialog");
         }
 
         DialogSpec lastSpec() {
@@ -409,11 +414,22 @@ class DialogServiceAndRegistryTest {
         assertEquals("商店 2/2", backend.lastSpec().title());
         assertEquals(0, backend.closeCount.get(), "open_dialog 切换绝不应先调用 closeDialog");
 
-        // 4. 点击「开箱子菜单」：调用真实 Menus.open，且绝不额外调用 closeDialog
+        // 4. 点击「开箱子菜单」：先 Menus.open（openInventory），紧接着 closeDialog，同时杜绝叠屏与鼠标回中
+        backend.events.clear();
+        when(player.openInventory(any(Inventory.class))).thenAnswer(inv -> {
+            backend.events.add("openInventory");
+            return null;
+        });
         DialogButton toMenuBtn = mainSpec.buttons().get(2);
         backend.lastRunner().execute(() -> toMenuBtn.clickHandler().onClick(player, DialogResponse.empty()));
         verify(player, times(1)).openInventory(any(Inventory.class));
-        assertEquals(0, backend.closeCount.get(), "open_menu 不应额外调用 closeDialog");
+        assertEquals(1, backend.closeCount.get(), "open_menu 应在 openInventory 后紧接着关闭顶层 Dialog");
+        assertEquals(
+                Arrays.asList("openInventory", "closeDialog"),
+                backend.events,
+                "open_menu 必须严格按先 openInventory 后 closeDialog 的顺序执行"
+        );
+        assertFalse(service.isDialogActive(player), "closeDialog 后玩家应从活跃 Dialog 集合移除");
 
         // 5. 点击「去表单」并提交输入，校验单遍占位符防注入、boolean on-true、console_command 走 GLOBAL 调度器
         DialogButton toFormBtn = mainSpec.buttons().get(0);
@@ -473,6 +489,130 @@ class DialogServiceAndRegistryTest {
         // 9. service.shutdown() 联动关闭 registry
         service.shutdown();
         assertFalse(registry.open(player, "menu"));
+    }
+
+    @Test
+    void showAutoClosesContainerInventoryAndDelaysOneTickWhileKeepingZeroTickWithoutContainer() {
+        Plugin plugin = mock(Plugin.class);
+        TestScheduler scheduler = TestScheduler.immediate().folia(true);
+        FakeBackend backend = new FakeBackend();
+        DialogServiceImpl service = new DialogServiceImpl(plugin, () -> scheduler, mock(Logger.class), backend, null);
+        DialogSpec spec = DialogSpec.notice("防叠屏测试").build();
+
+        // 1. 玩家打开箱子（CHEST）时：先 closeInventory，1 tick 后再 backend.show
+        Player chestPlayer = mockJavaPlayer("ChestUser");
+        mockOpenInventoryType(chestPlayer, InventoryType.CHEST);
+        doAnswer(inv -> {
+            backend.events.add("closeInventory");
+            return null;
+        }).when(chestPlayer).closeInventory();
+
+        assertTrue(service.show(chestPlayer, spec));
+        verify(chestPlayer, times(1)).closeInventory();
+        assertTrue(backend.shown.isEmpty(), "开箱状态下应推迟到下一 tick 再派发 Dialog");
+        assertFalse(service.isDialogActive(chestPlayer), "尚未真正发送时不应登记为活跃 Dialog");
+        List<TestScheduler.Dispatch> entityDispatches = scheduler.dispatches(TestScheduler.Scope.ENTITY);
+        assertEquals(1, entityDispatches.size());
+        assertEquals(1L, entityDispatches.get(0).getDelay());
+
+        scheduler.tick();
+        assertEquals(1, backend.shown.size());
+        assertEquals(Arrays.asList("closeInventory", "showDialog"), backend.events);
+        assertTrue(service.isDialogActive(chestPlayer));
+
+        // 2. CRAFTING（普通玩家背包）/ CREATIVE / 无容器时保持 0 tick 直接派发，绝不调用 closeInventory
+        Player craftingPlayer = mockJavaPlayer("CraftingUser");
+        mockOpenInventoryType(craftingPlayer, InventoryType.CRAFTING);
+        int dispatchesBefore = scheduler.dispatches().size();
+        assertTrue(service.show(craftingPlayer, spec));
+        verify(craftingPlayer, never()).closeInventory();
+        assertEquals(2, backend.shown.size(), "CRAFTING 视图应 0 tick 直接发送");
+        assertEquals(dispatchesBefore, scheduler.dispatches().size());
+
+        Player creativePlayer = mockJavaPlayer("CreativeUser");
+        mockOpenInventoryType(creativePlayer, InventoryType.CREATIVE);
+        assertTrue(service.show(creativePlayer, spec));
+        verify(creativePlayer, never()).closeInventory();
+        assertEquals(3, backend.shown.size(), "CREATIVE 视图应 0 tick 直接发送");
+        assertEquals(dispatchesBefore, scheduler.dispatches().size());
+
+        // 3. 延迟 1 tick 尚未触发前调用 closeIfOpen，应取消待发任务且不发多余 close 包
+        Player cancelledPlayer = mockJavaPlayer("CancelUser");
+        when(cancelledPlayer.getUniqueId()).thenReturn(UUID.randomUUID());
+        mockOpenInventoryType(cancelledPlayer, InventoryType.HOPPER);
+        assertTrue(service.show(cancelledPlayer, spec));
+        verify(cancelledPlayer, times(1)).closeInventory();
+        service.closeIfOpen(cancelledPlayer);
+        assertEquals(0, backend.closeCount.get(), "尚未发出 Dialog 时 closeIfOpen 不应发多余关闭包");
+        scheduler.tick();
+        assertEquals(3, backend.shown.size(), "已取消的延迟 show 在下一 tick 不应再弹出");
+
+        // 4. 单元测试无 scheduler 时：开箱状态下先 closeInventory 后直接同步 show
+        DialogServiceImpl noSchedulerService = new DialogServiceImpl(plugin, () -> null, mock(Logger.class), backend, null);
+        Player noSchedPlayer = mockJavaPlayer("NoSchedUser");
+        when(noSchedPlayer.getUniqueId()).thenReturn(UUID.randomUUID());
+        mockOpenInventoryType(noSchedPlayer, InventoryType.CHEST);
+        backend.events.clear();
+        doAnswer(inv -> {
+            backend.events.add("closeInventory");
+            return null;
+        }).when(noSchedPlayer).closeInventory();
+
+        assertTrue(noSchedulerService.show(noSchedPlayer, spec));
+        assertEquals(Arrays.asList("closeInventory", "showDialog"), backend.events);
+        assertTrue(noSchedulerService.isDialogActive(noSchedPlayer));
+
+        service.shutdown();
+        noSchedulerService.shutdown();
+    }
+
+    @Test
+    void closeIfOpenAndTransitionToMenuTrackActiveDialogPlayersAndPreserveOrder() {
+        Plugin plugin = mock(Plugin.class);
+        TestScheduler scheduler = TestScheduler.immediate().folia(true);
+        FakeBackend backend = new FakeBackend();
+        DialogServiceImpl service = new DialogServiceImpl(plugin, () -> scheduler, mock(Logger.class), backend, null);
+        DialogSpec spec = DialogSpec.notice("切换菜单测试").build();
+
+        Player player = mockJavaPlayer("Switcher");
+        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+
+        // 1. 未打开 Dialog 时，closeIfOpen 不发包，transitionToMenu 只执行 openMenuAction 不发多余 close 包
+        service.closeIfOpen(player);
+        assertEquals(0, backend.closeCount.get());
+
+        backend.events.clear();
+        service.transitionToMenu(player, () -> backend.events.add("openMenu"));
+        assertEquals(Collections.singletonList("openMenu"), backend.events);
+        assertEquals(0, backend.closeCount.get(), "玩家无活跃 Dialog 时 transitionToMenu 不应发送 closeDialog");
+
+        // 2. 打开 Dialog 后，transitionToMenu 先执行 openMenuAction 再 closeDialog
+        assertTrue(service.show(player, spec));
+        assertTrue(service.isDialogActive(player));
+
+        backend.events.clear();
+        service.transitionToMenu(player, () -> backend.events.add("openMenu"));
+        assertEquals(Arrays.asList("openMenu", "closeDialog"), backend.events);
+        assertEquals(1, backend.closeCount.get());
+        assertFalse(service.isDialogActive(player));
+
+        // 3. 再次 closeIfOpen 幂等不重复发包
+        service.closeIfOpen(player);
+        assertEquals(1, backend.closeCount.get());
+
+        // 4. shutdown 清空活跃集合与待发任务
+        assertTrue(service.show(player, spec));
+        assertTrue(service.isDialogActive(player));
+        service.shutdown();
+        assertFalse(service.isDialogActive(player));
+    }
+
+    private static void mockOpenInventoryType(Player player, InventoryType type) {
+        Inventory top = mock(Inventory.class);
+        when(top.getType()).thenReturn(type);
+        InventoryView view = mock(InventoryView.class);
+        when(view.getTopInventory()).thenReturn(top);
+        when(player.getOpenInventory()).thenReturn(view);
     }
 
     private static Player mockJavaPlayer(String name) {

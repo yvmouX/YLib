@@ -192,7 +192,7 @@ public final class DialogBody {
         return description;
     }
 
-    /** 物品右侧说明文字宽度（{@code <= 0} 表示继承 {@link DialogSpec#bodyWidth()}）。 */
+    /** 物品右侧说明文字宽度（{@code <= 0} 表示由后端按说明文字实际宽度自动估算紧凑宽度）。 */
     public int descriptionWidth() {
         return descriptionWidth;
     }

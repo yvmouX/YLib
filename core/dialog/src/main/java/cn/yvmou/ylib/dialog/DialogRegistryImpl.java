@@ -683,8 +683,10 @@ final class DialogRegistryImpl implements DialogRegistry {
                     String menuId = argument.split("\\s+")[0];
                     MenuDefinition def = Menus.definitionOf(menuId);
                     if (def != null) {
-                        // 不额外调用 closeDialog，直接由原版 openInventory 接管界面切换
+                        // 先打开新箱子菜单（设为 Dialog 底层 previousScreen），紧接着关闭顶层 Dialog 直接露出新箱子，
+                        // 全程不经过 setScreen(null)，同时杜绝叠屏与鼠标回中
                         Menus.open(def, player);
+                        service.close(player);
                     } else {
                         service.logWarn("Dialog action open_menu could not find registered menu: " + menuId);
                     }

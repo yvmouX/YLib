@@ -3,15 +3,23 @@ package cn.yvmou.ylib.dialog;
 import cn.yvmou.ylib.client.ClientProfileService;
 import cn.yvmou.ylib.dialog.spi.DialogBackend;
 import cn.yvmou.ylib.logger.Logger;
+import cn.yvmou.ylib.runtime.SharedEventBridge;
 import cn.yvmou.ylib.scheduler.UniversalScheduler;
+import cn.yvmou.ylib.scheduler.UniversalTask;
 import org.bukkit.Bukkit;
 import org.bukkit.Server;
 import org.bukkit.entity.Player;
+import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryView;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.File;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -19,9 +27,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -38,6 +48,8 @@ public final class DialogServiceImpl implements DialogService {
 
     private static final Object MISSING_METHOD = new Object();
     private static final Map<Class<?>, Object> SERVER_STOPPING_CACHE = new ConcurrentHashMap<Class<?>, Object>();
+    @Nullable
+    private static final MethodHandle VIEW_GET_TOP_INVENTORY = resolveViewGetTopInventory();
 
     private final Plugin plugin;
     private final Supplier<UniversalScheduler> schedulerSupplier;
@@ -51,6 +63,12 @@ public final class DialogServiceImpl implements DialogService {
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final Set<DialogRegistryImpl> registries =
             Collections.newSetFromMap(new ConcurrentHashMap<DialogRegistryImpl, Boolean>());
+    private final Set<UUID> activeDialogPlayers =
+            Collections.newSetFromMap(new ConcurrentHashMap<UUID, Boolean>());
+    private final ConcurrentHashMap<UUID, PendingShow> pendingShows =
+            new ConcurrentHashMap<UUID, PendingShow>();
+    @Nullable
+    private final AutoCloseable sharedQuitHook;
 
     public DialogServiceImpl(
             @NotNull Plugin plugin,
@@ -67,6 +85,7 @@ public final class DialogServiceImpl implements DialogService {
             }
         };
         this.backendPreset = false;
+        this.sharedQuitHook = registerQuitHook();
     }
 
     /** 仅供单元测试注入后端与基岩版探测器。 */
@@ -89,6 +108,7 @@ public final class DialogServiceImpl implements DialogService {
                 return !ClientProfileService.get().resolve(player).supportsNativeDialog();
             }
         };
+        this.sharedQuitHook = registerQuitHook();
     }
 
     @Override
@@ -113,17 +133,17 @@ public final class DialogServiceImpl implements DialogService {
     }
 
     @Override
-    public boolean show(@NotNull final Player player, @NotNull DialogSpec spec) {
+    public boolean show(@NotNull final Player player, @NotNull final DialogSpec spec) {
         Objects.requireNonNull(player, "player");
         Objects.requireNonNull(spec, "spec");
         if (!isSupportedFor(player) || isServerStopping(player)) {
             return false;
         }
-        DialogBackend resolved = resolveBackend();
+        final DialogBackend resolved = resolveBackend();
         if (resolved == null) {
             return false;
         }
-        Executor callbackRunner = new Executor() {
+        final Executor callbackRunner = new Executor() {
             @Override
             public void execute(@NotNull final Runnable command) {
                 if (command == null || closed.get() || isServerStopping(player)) {
@@ -132,13 +152,24 @@ public final class DialogServiceImpl implements DialogService {
                 runOnPlayerThread(player, command);
             }
         };
-        try {
-            resolved.show(player, spec, DialogTextNormalizer.INSTANCE, callbackRunner);
-            return true;
-        } catch (Throwable ex) {
-            logWarn("Failed to show native Dialog to " + safePlayerName(player) + ": " + ex.getMessage());
-            return false;
+        final UUID uuid = safeUniqueId(player);
+        boolean hadPending = cancelPendingShow(uuid);
+        boolean closingContainer = hasOpenContainerInventory(player);
+        if (closingContainer) {
+            try {
+                player.closeInventory();
+            } catch (Throwable ex) {
+                logWarn("Failed to close container inventory before showing Dialog to "
+                        + safePlayerName(player) + ": " + ex.getMessage());
+            }
         }
+        if (closingContainer || hadPending) {
+            UniversalScheduler scheduler = getSchedulerOrNull();
+            if (scheduler != null) {
+                return scheduleDelayedShow(scheduler, resolved, player, uuid, spec, callbackRunner);
+            }
+        }
+        return dispatchShowNow(resolved, player, uuid, spec, callbackRunner);
     }
 
     @Override
@@ -155,18 +186,23 @@ public final class DialogServiceImpl implements DialogService {
     @Override
     public void close(@NotNull Player player) {
         Objects.requireNonNull(player, "player");
-        if (!isSupported() || !isPlayerOnlineSafe(player) || isServerStopping(player)) {
+        UUID uuid = safeUniqueId(player);
+        cancelPendingShow(uuid);
+        if (uuid != null) {
+            activeDialogPlayers.remove(uuid);
+        }
+        sendCloseNow(player);
+    }
+
+    @Override
+    public void closeIfOpen(@NotNull Player player) {
+        Objects.requireNonNull(player, "player");
+        UUID uuid = safeUniqueId(player);
+        cancelPendingShow(uuid);
+        if (uuid != null && !activeDialogPlayers.remove(uuid)) {
             return;
         }
-        DialogBackend resolved = resolveBackend();
-        if (resolved == null) {
-            return;
-        }
-        try {
-            resolved.close(player);
-        } catch (Throwable ex) {
-            logWarn("Failed to close native Dialog for " + safePlayerName(player) + ": " + ex.getMessage());
-        }
+        sendCloseNow(player);
     }
 
     @Override
@@ -197,6 +233,18 @@ public final class DialogServiceImpl implements DialogService {
     @Override
     public void shutdown() {
         closed.set(true);
+        if (sharedQuitHook != null) {
+            try {
+                sharedQuitHook.close();
+            } catch (Throwable ignored) {
+            }
+        }
+        List<PendingShow> pendingSnapshot = new ArrayList<PendingShow>(pendingShows.values());
+        pendingShows.clear();
+        for (PendingShow pending : pendingSnapshot) {
+            pending.cancel();
+        }
+        activeDialogPlayers.clear();
         List<DialogRegistryImpl> snapshot = new ArrayList<DialogRegistryImpl>(registries);
         registries.clear();
         for (DialogRegistryImpl registry : snapshot) {
@@ -205,6 +253,11 @@ public final class DialogServiceImpl implements DialogService {
             } catch (Throwable ignored) {
             }
         }
+    }
+
+    boolean isDialogActive(@NotNull Player player) {
+        UUID uuid = safeUniqueId(player);
+        return uuid != null && activeDialogPlayers.contains(uuid);
     }
 
     void untrackRegistry(@NotNull DialogRegistryImpl registry) {
@@ -373,6 +426,188 @@ public final class DialogServiceImpl implements DialogService {
             return name != null ? name : String.valueOf(player.getUniqueId());
         } catch (Throwable ignored) {
             return "<unknown>";
+        }
+    }
+
+    @Nullable
+    private static UUID safeUniqueId(@NotNull Player player) {
+        try {
+            return player.getUniqueId();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private AutoCloseable registerQuitHook() {
+        return SharedEventBridge.registerQuitHook(new Consumer<Player>() {
+            @Override
+            public void accept(Player player) {
+                onPlayerQuit(player);
+            }
+        });
+    }
+
+    private void onPlayerQuit(@Nullable Player player) {
+        if (player == null) {
+            return;
+        }
+        UUID uuid = safeUniqueId(player);
+        cancelPendingShow(uuid);
+        if (uuid != null) {
+            activeDialogPlayers.remove(uuid);
+        }
+    }
+
+    private boolean dispatchShowNow(
+            @NotNull DialogBackend resolved,
+            @NotNull Player player,
+            @Nullable UUID uuid,
+            @NotNull DialogSpec spec,
+            @NotNull Executor callbackRunner
+    ) {
+        try {
+            resolved.show(player, spec, DialogTextNormalizer.INSTANCE, callbackRunner);
+            if (uuid != null && !closed.get()) {
+                activeDialogPlayers.add(uuid);
+            }
+            return true;
+        } catch (Throwable ex) {
+            logWarn("Failed to show native Dialog to " + safePlayerName(player) + ": " + ex.getMessage());
+            return false;
+        }
+    }
+
+    private boolean scheduleDelayedShow(
+            @NotNull UniversalScheduler scheduler,
+            @NotNull final DialogBackend resolved,
+            @NotNull final Player player,
+            @Nullable final UUID uuid,
+            @NotNull final DialogSpec spec,
+            @NotNull final Executor callbackRunner
+    ) {
+        final PendingShow pending = new PendingShow();
+        if (uuid != null) {
+            PendingShow previous = pendingShows.put(uuid, pending);
+            if (previous != null) {
+                previous.cancel();
+            }
+        }
+        try {
+            UniversalTask task = scheduler.runLater(plugin, player, new Runnable() {
+                @Override
+                public void run() {
+                    if (uuid != null) {
+                        pendingShows.remove(uuid, pending);
+                    }
+                    if (pending.cancelled.get() || closed.get()
+                            || !isPlayerOnlineSafe(player) || isServerStopping(player)) {
+                        return;
+                    }
+                    dispatchShowNow(resolved, player, uuid, spec, callbackRunner);
+                }
+            }, 1L);
+            pending.task = task;
+            if (pending.cancelled.get()) {
+                pending.cancel();
+            }
+            return true;
+        } catch (Throwable ex) {
+            if (uuid != null) {
+                pendingShows.remove(uuid, pending);
+            }
+            logWarn("Failed to schedule delayed Dialog show for " + safePlayerName(player) + ": " + ex.getMessage());
+            return false;
+        }
+    }
+
+    private boolean cancelPendingShow(@Nullable UUID uuid) {
+        if (uuid == null) {
+            return false;
+        }
+        PendingShow pending = pendingShows.remove(uuid);
+        if (pending != null) {
+            pending.cancel();
+            return true;
+        }
+        return false;
+    }
+
+    private void sendCloseNow(@NotNull Player player) {
+        if (!isSupported() || !isPlayerOnlineSafe(player) || isServerStopping(player)) {
+            return;
+        }
+        DialogBackend resolved = resolveBackend();
+        if (resolved == null) {
+            return;
+        }
+        try {
+            resolved.close(player);
+        } catch (Throwable ex) {
+            logWarn("Failed to close native Dialog for " + safePlayerName(player) + ": " + ex.getMessage());
+        }
+    }
+
+    private boolean hasOpenContainerInventory(@NotNull Player player) {
+        try {
+            InventoryView view = player.getOpenInventory();
+            if (view == null) {
+                return false;
+            }
+            Inventory top = topInventoryOf(view);
+            if (top == null) {
+                return false;
+            }
+            InventoryType type = top.getType();
+            return type != null
+                    && type != InventoryType.CRAFTING
+                    && type != InventoryType.CREATIVE;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    @Nullable
+    private static Inventory topInventoryOf(@NotNull InventoryView view) {
+        if (VIEW_GET_TOP_INVENTORY != null) {
+            try {
+                return (Inventory) VIEW_GET_TOP_INVENTORY.invokeExact((Object) view);
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+        try {
+            return view.getTopInventory();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @Nullable
+    private static MethodHandle resolveViewGetTopInventory() {
+        try {
+            Method method = InventoryView.class.getMethod("getTopInventory");
+            return MethodHandles.publicLookup()
+                    .unreflect(method)
+                    .asType(MethodType.methodType(Inventory.class, Object.class));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static final class PendingShow {
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        volatile UniversalTask task;
+
+        void cancel() {
+            cancelled.set(true);
+            UniversalTask t = task;
+            if (t != null) {
+                try {
+                    t.cancel();
+                } catch (Throwable ignored) {
+                }
+            }
         }
     }
 }
