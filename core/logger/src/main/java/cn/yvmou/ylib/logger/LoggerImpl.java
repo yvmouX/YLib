@@ -61,13 +61,21 @@ public class LoggerImpl implements Logger {
     public void error(@Nullable Throwable cause, @NotNull String format, @NotNull Object... args) {
         write(Level.SEVERE, "ERROR", format, args);
         if (cause != null) {
-            Bukkit.getLogger().log(Level.SEVERE, pluginInfo.getLoggerPrefix() + "  ↑ 异常堆栈", cause);
+            julLogger().log(Level.SEVERE, pluginInfo.getLoggerPrefix() + "  ↑ 异常堆栈", cause);
         }
     }
 
     private void write(@NotNull Level level, @NotNull String levelName,
                        @NotNull String format, @NotNull Object... args) {
         String body = LegacyCodes.strip(LoggerUtil.formatMessage(format, args));
-        Bukkit.getLogger().log(level, pluginInfo.getLoggerPrefix() + "[" + levelName + "] " + body);
+        julLogger().log(level, pluginInfo.getLoggerPrefix() + "[" + levelName + "] " + body);
+    }
+
+    @NotNull
+    private java.util.logging.Logger julLogger() {
+        if (Bukkit.getServer() != null) {
+            return Bukkit.getLogger();
+        }
+        return java.util.logging.Logger.getLogger(pluginInfo.getPluginName());
     }
 }

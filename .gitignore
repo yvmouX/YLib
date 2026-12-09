@@ -45,3 +45,4 @@ tmp/
 /core/bossbar/build
 /core/dialog/build
 /platform/dialog/build
+/plugin/build

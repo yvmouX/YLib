@@ -1,0 +1,256 @@
+package cn.yvmou.ylib.plugin;
+
+import cn.yvmou.ylib.YLib;
+import cn.yvmou.ylib.client.ClientPlatform;
+import cn.yvmou.ylib.client.ClientProfile;
+import cn.yvmou.ylib.client.ClientProfileService;
+import cn.yvmou.ylib.database.Database;
+import cn.yvmou.ylib.database.DatabaseConfig;
+import cn.yvmou.ylib.database.DatabasePoolSnapshot;
+import cn.yvmou.ylib.input.ChatInput;
+import cn.yvmou.ylib.input.internal.InputRegistry;
+import cn.yvmou.ylib.menu.Items;
+import cn.yvmou.ylib.menu.MenuBuilder;
+import cn.yvmou.ylib.menu.MenuConfigException;
+import cn.yvmou.ylib.menu.MenuTemplate;
+import cn.yvmou.ylib.menu.Menus;
+import cn.yvmou.ylib.runtime.SharedEventBridge;
+import cn.yvmou.ylib.scheduler.TestScheduler;
+import cn.yvmou.ylib.scheduler.UniversalTask;
+import org.bukkit.Material;
+import org.bukkit.entity.Player;
+import org.bukkit.event.player.AsyncPlayerChatEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.server.PluginDisableEvent;
+import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.PluginDescriptionFile;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.File;
+import java.nio.file.Path;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.util.Collections;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class MultiPluginIsolationTest {
+
+    @AfterEach
+    void cleanup() {
+        YLib.shutdownAll();
+        SharedEventBridge.detachSharedPlugin();
+        ClientProfileService.get().clear();
+        Menus.shutdownAll();
+        ChatInput.shutdownAll();
+    }
+
+    @Test
+    void disablingOnePluginReleasesOnlyItsOwnResourcesWithoutAffectingOthers(@TempDir Path tempDir) throws Exception {
+        Plugin pluginA = mockPlugin("PluginA", "1.0.0", new File(tempDir.toFile(), "PluginA"));
+        Plugin pluginB = mockPlugin("PluginB", "2.1.0", new File(tempDir.toFile(), "PluginB"));
+        TestScheduler schedA = TestScheduler.immediate();
+        TestScheduler schedB = TestScheduler.immediate();
+
+        YLib ctxA = YLib.init(pluginA, schedA);
+        YLib ctxB = YLib.init(pluginB, schedB);
+
+        assertNotSame(ctxA, ctxB);
+        assertSame(ctxA, YLib.of(pluginA));
+        assertSame(ctxB, YLib.of(pluginB));
+        assertEquals(2, YLib.contexts().size());
+
+        // 1. Logger debug 开关按插件完全隔离（默认 true，关闭 A 不影响 B）
+        ctxA.setLoggerDebug(false);
+        assertFalse(ctxA.isLoggerDebug());
+        assertFalse(ctxA.getLogger().isDebug());
+        assertTrue(ctxB.isLoggerDebug());
+        assertTrue(ctxB.getLogger().isDebug());
+
+        // 2. 菜单注册隔离 + 跨插件重名 menuId 保护
+        MenuTemplate menuA = simpleMenu("menu_alpha", "Alpha");
+        MenuTemplate menuB = simpleMenu("menu_beta", "Beta");
+        Menus.register(pluginA, menuA);
+        Menus.register(pluginB, menuB);
+        assertNotNull(Menus.definitionOf("menu_alpha"));
+        assertNotNull(Menus.definitionOf("menu_beta"));
+        assertThrows(MenuConfigException.class, () ->
+                Menus.register(pluginB, simpleMenu("menu_alpha", "Conflict")));
+
+        // 3. 聊天输入隔离
+        ChatInput.init(pluginA, schedA);
+        ChatInput.init(pluginB, schedB);
+        Player playerA = mockPlayer("Alice");
+        Player playerB = mockPlayer("Bob");
+        AtomicReference<String> answerA = new AtomicReference<String>();
+        AtomicReference<String> answerB = new AtomicReference<String>();
+
+        ChatInput.of(pluginA, playerA)
+                .prompt("A请输入")
+                .onAnswer(answerA::set)
+                .ask();
+        ChatInput.of(pluginB, playerB)
+                .prompt("B请输入")
+                .onAnswer(answerB::set)
+                .ask();
+
+        // 4. 数据库句柄按插件隔离（各自独立 SQLite 文件）
+        Database dbA = ctxA.createDatabase(DatabaseConfig.sqlite(new File(tempDir.toFile(), "a.db")).build());
+        Database dbB = ctxB.createDatabase(DatabaseConfig.sqlite(new File(tempDir.toFile(), "b.db")).build());
+        dbA.open();
+        dbB.open();
+        assertTrue(dbA.isOpen());
+        assertTrue(dbB.isOpen());
+        assertEquals(2, YLib.getDatabasePoolSnapshot().totalSqliteDatabases());
+
+        // 5. 调度任务隔离
+        AtomicInteger ticksA = new AtomicInteger(0);
+        AtomicInteger ticksB = new AtomicInteger(0);
+        UniversalTask taskA = schedA.runTimer(pluginA, ticksA::incrementAndGet, 5L, 5L);
+        UniversalTask taskB = schedB.runTimer(pluginB, ticksB::incrementAndGet, 5L, 5L);
+        assertFalse(taskA.isCancelled());
+        assertFalse(taskB.isCancelled());
+
+        // === 仅卸载 PluginA ===
+        YLib.shutdown(pluginA);
+
+        // PluginA 上下文被彻底移除，PluginB 毫发无损
+        assertNull(YLib.find(pluginA));
+        assertThrows(IllegalStateException.class, () -> YLib.of(pluginA));
+        assertSame(ctxB, YLib.of(pluginB));
+        assertEquals(1, YLib.contexts().size());
+
+        // PluginA 菜单被注销，PluginB 菜单保留
+        assertNull(Menus.definitionOf("menu_alpha"));
+        assertNotNull(Menus.definitionOf("menu_beta"));
+
+        // PluginA 的聊天输入已静默清除，PluginB 的提问仍正常接收回复
+        InputRegistry sharedDispatcher = new InputRegistry();
+        AsyncPlayerChatEvent chatA = new AsyncPlayerChatEvent(true, playerA, "helloA", Collections.<Player>emptySet());
+        AsyncPlayerChatEvent chatB = new AsyncPlayerChatEvent(true, playerB, "helloB", Collections.<Player>emptySet());
+        sharedDispatcher.onChat(chatA);
+        sharedDispatcher.onChat(chatB);
+        assertFalse(chatA.isCancelled());
+        assertNull(answerA.get());
+        assertTrue(chatB.isCancelled());
+        assertEquals("helloB", answerB.get());
+
+        // PluginA 的 SQLite 连接已关闭，PluginB 的 SQLite 连接依然可用
+        assertFalse(dbA.isOpen());
+        assertTrue(dbB.isOpen());
+        Integer probe = dbB.withConnection(conn -> {
+            try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT 42")) {
+                return rs.next() ? Integer.valueOf(rs.getInt(1)) : Integer.valueOf(0);
+            }
+        });
+        assertEquals(Integer.valueOf(42), probe);
+        DatabasePoolSnapshot afterSnap = YLib.getDatabasePoolSnapshot();
+        assertEquals(1, afterSnap.totalSqliteDatabases());
+        assertEquals(1, afterSnap.sqliteDatabases().get(0).attachedPlugins().size());
+        assertEquals("PluginB", afterSnap.sqliteDatabases().get(0).attachedPlugins().get(0));
+
+        // PluginA 任务已取消，PluginB 任务仍按周期执行
+        assertTrue(taskA.isCancelled());
+        assertFalse(taskB.isCancelled());
+        schedA.tick(10L);
+        schedB.tick(10L);
+        assertEquals(0, ticksA.get());
+        assertTrue(ticksB.get() >= 2);
+    }
+
+    @Test
+    void runtimeListenerAutoCleansDisabledBusinessPluginAndDispatchesQuitBeforeClearingProfile(@TempDir Path tempDir) {
+        Plugin runtimePlugin = mockPlugin("YLib", "2.0.0", new File(tempDir.toFile(), "YLib"));
+        Plugin pluginA = mockPlugin("PluginA", "1.0.0", new File(tempDir.toFile(), "PluginA"));
+        Plugin pluginB = mockPlugin("PluginB", "1.0.0", new File(tempDir.toFile(), "PluginB"));
+
+        SharedEventBridge.attachSharedPlugin(runtimePlugin);
+        YLibRuntimeListener listener = new YLibRuntimeListener(runtimePlugin);
+
+        YLib.init(pluginA, TestScheduler.immediate());
+        YLib.init(pluginB, TestScheduler.immediate());
+        assertEquals(2, YLib.contexts().size());
+
+        // 业务插件卸载事件自动触发 YLib.shutdown(pluginA)
+        listener.onPluginDisable(new PluginDisableEvent(pluginA));
+        assertNull(YLib.find(pluginA));
+        assertNotNull(YLib.find(pluginB));
+
+        // 收到自身 YLib 卸载事件时由 YLibPlugin#onDisable 接管，监听器不提前误删
+        listener.onPluginDisable(new PluginDisableEvent(runtimePlugin));
+        assertNotNull(YLib.find(pluginB));
+
+        // PlayerQuitEvent 先派发 SharedEventBridge 钩子（仍可读取画像），再回收 ClientProfileService
+        Player pePlayer = mockPlayer("PE_Tester");
+        UUID sessionUuid = pePlayer.getUniqueId();
+        UUID unifiedUuid = UUID.randomUUID();
+        ClientProfileService.get().putProfile(ClientProfile.builder(sessionUuid, ClientPlatform.PE_BEDROCK)
+                .platformUid("uid-777")
+                .unifiedUuid(unifiedUuid)
+                .build());
+
+        AtomicReference<UUID> unifiedSeenDuringQuitHook = new AtomicReference<UUID>();
+        AutoCloseable handle = SharedEventBridge.registerQuitHook(p ->
+                unifiedSeenDuringQuitHook.set(ClientProfileService.get().getUnifiedUuid(p.getUniqueId())));
+        assertNotNull(handle);
+        assertEquals(1, SharedEventBridge.getQuitHookCount());
+
+        listener.onPlayerQuit(new PlayerQuitEvent(pePlayer, "left"));
+
+        assertEquals(unifiedUuid, unifiedSeenDuringQuitHook.get(),
+                "Quit 钩子执行期间应仍能读取到玩家的 Unified UUID 画像");
+        assertNull(ClientProfileService.get().getAuthoritativeProfile(sessionUuid),
+                "Quit 处理完成后应回收权威客户端画像");
+        assertEquals(sessionUuid, ClientProfileService.get().getUnifiedUuid(sessionUuid),
+                "Quit 处理完成后应回收 Unified UUID 绑定");
+    }
+
+    private static Plugin mockPlugin(String name, String version, File dataFolder) {
+        Plugin plugin = mock(Plugin.class);
+        PluginDescriptionFile desc = new PluginDescriptionFile(name, version, "com.example." + name);
+        when(plugin.getName()).thenReturn(name);
+        when(plugin.getDescription()).thenReturn(desc);
+        when(plugin.getDataFolder()).thenReturn(dataFolder);
+        when(plugin.getLogger()).thenReturn(java.util.logging.Logger.getLogger(name));
+        when(plugin.isEnabled()).thenReturn(true);
+        return plugin;
+    }
+
+    private static Player mockPlayer(String name) {
+        Player player = mock(Player.class);
+        when(player.getName()).thenReturn(name);
+        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+        when(player.isOnline()).thenReturn(true);
+        return player;
+    }
+
+    private static MenuTemplate simpleMenu(final String id, final String title) {
+        return new MenuTemplate() {
+            @Override
+            public String menuId() {
+                return id;
+            }
+
+            @Override
+            public String title() {
+                return title;
+            }
+
+            @Override
+            public String[] layout() {
+                return new String[]{"........."};
+            }
+
+            @Override
+            public void declare(MenuBuilder menu) {
+                menu.symbol('.', "bg").of(Items.of(Material.STONE)).visible(ctx -> false);
+            }
+        };
+    }
+}
