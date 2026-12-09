@@ -1,14 +1,15 @@
 package cn.yvmou.ylib.command.annotation;
 
-import cn.yvmou.ylib.YLib;
 import cn.yvmou.ylib.command.args.Argument;
 import cn.yvmou.ylib.command.args.SuggestionProvider;
 import cn.yvmou.ylib.command.context.CommandContext;
 import cn.yvmou.ylib.command.tree.CommandExecutor;
 import cn.yvmou.ylib.command.tree.CommandNode;
+import cn.yvmou.ylib.logger.Logger;
 import org.bukkit.World;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
+import org.jetbrains.annotations.Nullable;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
@@ -28,16 +29,17 @@ public class AnnotationParser {
     private AnnotationParser() {}
 
     public static CommandNode parse(Object commandInstance) {
+        return parse(commandInstance, null);
+    }
+
+    public static CommandNode parse(Object commandInstance, @Nullable Logger logger) {
         Class<?> clazz = commandInstance.getClass();
         Command commandAnnotation = clazz.getAnnotation(Command.class);
 
         if (commandAnnotation == null) {
-            // 如果传入的不是主命令类（例如可能是嵌套的子命令类实例），尝试查找 SubCommand 注解
-            // 但为了兼容性，通常 parse 方法入口还是应该只接受 @Command
             throw new IllegalArgumentException("Class " + clazz.getName() + " is not annotated with @Command");
         }
 
-        // 创建根节点
         CommandNode root = CommandNode.literal(commandAnnotation.name())
                 .aliases(commandAnnotation.aliases())
                 .description(commandAnnotation.description())
@@ -46,61 +48,49 @@ public class AnnotationParser {
                 .permissionChildren(commandAnnotation.permissionChildren())
                 .permissionParent(commandAnnotation.permissionParent());
 
-        // 解析类中的所有命令组件（方法和嵌套类）
-        parseClassComponents(root, commandInstance);
+        parseClassComponents(root, commandInstance, logger);
 
         return root;
     }
 
-    /**
-     * 递归解析类中的所有 @SubCommand 标注的组件（方法和内部类）
-     */
-    private static void parseClassComponents(CommandNode root, Object instance) {
+    private static void parseClassComponents(CommandNode root, Object instance, @Nullable Logger logger) {
         Class<?> clazz = instance.getClass();
 
-        // 1. 解析嵌套类 (Nested Classes) 作为分组节点
         for (Class<?> nestedClass : clazz.getDeclaredClasses()) {
             SubCommand subCommand = nestedClass.getAnnotation(SubCommand.class);
             if (subCommand != null && !Modifier.isStatic(nestedClass.getModifiers())) {
                 try {
-                    // 实例化非静态内部类需要外部类实例
                     Constructor<?> constructor = nestedClass.getDeclaredConstructor(clazz);
                     constructor.setAccessible(true);
                     Object nestedInstance = constructor.newInstance(instance);
-                    
-                    // 获取或创建分组节点
-                    CommandNode groupNode = getOrCreateSubCommandNode(root, subCommand.value());
+
+                    CommandNode groupNode = getOrCreateSubCommandNode(root, subCommand.value(), logger);
                     configureNode(groupNode, subCommand);
-                    
-                    // 递归解析嵌套类的内容
-                    parseClassComponents(groupNode, nestedInstance);
+
+                    parseClassComponents(groupNode, nestedInstance, logger);
                 } catch (Exception e) {
-                    logError("Failed to instantiate nested command class: " + nestedClass.getName(), e);
+                    logError(logger, "Failed to instantiate nested command class: " + nestedClass.getName(), e);
                 }
             } else if (subCommand != null && Modifier.isStatic(nestedClass.getModifiers())) {
-                 try {
-                    // 实例化静态嵌套类
+                try {
                     Constructor<?> constructor = nestedClass.getDeclaredConstructor();
                     constructor.setAccessible(true);
                     Object nestedInstance = constructor.newInstance();
-                    
-                    // 获取或创建分组节点
-                    CommandNode groupNode = getOrCreateSubCommandNode(root, subCommand.value());
+
+                    CommandNode groupNode = getOrCreateSubCommandNode(root, subCommand.value(), logger);
                     configureNode(groupNode, subCommand);
-                    
-                    // 递归解析嵌套类的内容
-                    parseClassComponents(groupNode, nestedInstance);
+
+                    parseClassComponents(groupNode, nestedInstance, logger);
                 } catch (Exception e) {
-                    logError("Failed to instantiate nested command class: " + nestedClass.getName(), e);
+                    logError(logger, "Failed to instantiate nested command class: " + nestedClass.getName(), e);
                 }
             }
         }
 
-        // 2. 解析方法 (Methods) 作为执行节点
         for (Method method : clazz.getDeclaredMethods()) {
             SubCommand subCommand = method.getAnnotation(SubCommand.class);
             if (subCommand != null) {
-                parseSubCommand(root, instance, method, subCommand);
+                parseSubCommand(root, instance, method, subCommand, logger);
             }
         }
     }
@@ -122,49 +112,32 @@ public class AnnotationParser {
      *       参数仍按声明顺序追加在路径末端</li>
      * </ul>
      */
-    private static void parseSubCommand(CommandNode root, Object instance, Method method, SubCommand annotation) {
-        // 1. 沿路径获取/创建节点；<占位符> 段绑定到方法上对应的 @Arg 参数，并记录已消费的参数名
+    private static void parseSubCommand(CommandNode root, Object instance, Method method, SubCommand annotation, @Nullable Logger logger) {
         Set<String> consumedArgs = new HashSet<>();
         List<CommandNode> pathNodes = new ArrayList<>();
-        CommandNode subCommandNode = getOrCreateSubCommandNode(root, annotation.value(), instance, method, consumedArgs, pathNodes);
+        CommandNode subCommandNode = getOrCreateSubCommandNode(root, annotation.value(), instance, method, consumedArgs, pathNodes, logger);
 
-        // 2. 追加路径中未出现的 @Arg 参数节点，并沿节点链绑定执行器
-        bindArgumentsAndExecutor(subCommandNode, instance, method, consumedArgs, pathNodes);
+        bindArgumentsAndExecutor(subCommandNode, instance, method, consumedArgs, pathNodes, logger);
 
-        // 3. 配置权限与描述（在 subCommandNode 路径下的所有节点上生效）
         configureNode(subCommandNode, annotation);
     }
 
-    /**
-     * 获取或创建子命令节点 (支持嵌套路径，如 "reload config" 与参数占位符 "give <player> <item>")
-     * <p>
-     * 此重载供嵌套类分组节点使用：路径中的 {@code <name>} 占位符段会降级为字符串参数节点
-     * （分组节点没有对应方法参数可绑定；子方法的 @Arg 参数仍可通过上下文按名取值）。
-     * </p>
-     */
-    private static CommandNode getOrCreateSubCommandNode(CommandNode root, String commandValue) {
-        return getOrCreateSubCommandNode(root, commandValue, null, null, null, null);
+    private static CommandNode getOrCreateSubCommandNode(CommandNode root, String commandValue, @Nullable Logger logger) {
+        return getOrCreateSubCommandNode(root, commandValue, null, null, null, null, logger);
     }
 
-    /**
-     * 获取或创建子命令节点，路径按空格分段：字面量段创建/复用字面量节点；
-     * {@code <name>} 占位符段创建参数节点，类型与补全取自 method 上对应的
-     * {@code @Arg} 参数（其次按参数名匹配），并把参数名记入 consumedArgs。
-     */
     private static CommandNode getOrCreateSubCommandNode(CommandNode root, String commandValue,
                                                          Object instance, Method method, Set<String> consumedArgs,
-                                                         List<CommandNode> pathNodes) {
+                                                         List<CommandNode> pathNodes, @Nullable Logger logger) {
         String subCommandName = commandValue.trim();
         if (pathNodes != null) {
             pathNodes.add(root);
         }
 
-        // 支持主命令默认执行逻辑：当 @SubCommand("") 时，直接在 root 上操作
         if (subCommandName.isEmpty()) {
             return root;
         }
 
-        // 支持多级子命令与参数占位符，例如 @SubCommand("reload config")、@SubCommand("give <player> <item>")
         String[] parts = subCommandName.split("\\s+");
         CommandNode currentNode = root;
 
@@ -178,11 +151,11 @@ public class AnnotationParser {
                 String argName = part.substring(1, part.length() - 1);
                 Argument<?> argument = null;
                 if (method != null) {
-                    argument = buildArgumentForParam(instance, method, argName);
+                    argument = buildArgumentForParam(instance, method, argName, logger);
                     if (argument != null) {
                         consumedArgs.add(argName);
                     } else {
-                        logWarn("Placeholder <" + argName + "> in @SubCommand(\"" + commandValue
+                        logWarn(logger, "Placeholder <" + argName + "> in @SubCommand(\"" + commandValue
                                 + "\") does not match any parameter of "
                                 + method.getDeclaringClass().getSimpleName() + "#" + method.getName()
                                 + ", falling back to a string argument");
@@ -216,7 +189,7 @@ public class AnnotationParser {
      * </p>
      */
     private static void bindArgumentsAndExecutor(CommandNode startNode, Object instance, Method method,
-                                                 Set<String> consumedArgs, List<CommandNode> pathNodes) {
+                                                 Set<String> consumedArgs, List<CommandNode> pathNodes, @Nullable Logger logger) {
         List<CommandNode> chain = new ArrayList<>();
         CommandNode currentNode = startNode;
 
@@ -230,7 +203,7 @@ public class AnnotationParser {
                         + ">' must be the last parameter in "
                         + method.getDeclaringClass().getSimpleName() + "#" + method.getName());
             }
-            Argument<?> argument = buildArgumentForParam(instance, method, argAnnotation.value());
+            Argument<?> argument = buildArgumentForParam(instance, method, argAnnotation.value(), logger);
             if (argument == null) {
                 argument = Argument.string(argAnnotation.value());
             }
@@ -328,7 +301,7 @@ public class AnnotationParser {
      * （需编译时开启 -parameters）。类型取自参数类型，补全取自 {@code @Arg(suggestion)}，
      * 可选性取自 {@code @Optional}。找不到对应参数时返回 null。
      */
-    private static Argument<?> buildArgumentForParam(Object instance, Method method, String argName) {
+    private static Argument<?> buildArgumentForParam(Object instance, Method method, String argName, @Nullable Logger logger) {
         for (Parameter parameter : method.getParameters()) {
             Arg argAnnotation = parameter.getAnnotation(Arg.class);
             boolean byAnnotation = argAnnotation != null && argAnnotation.value().equals(argName);
@@ -348,7 +321,7 @@ public class AnnotationParser {
                 argument = createArgumentForType(parameter.getType(), argName);
             }
             if (argAnnotation != null && !argAnnotation.suggestion().isEmpty()) {
-                SuggestionProvider provider = createSuggestionProvider(instance, argAnnotation.suggestion());
+                SuggestionProvider provider = createSuggestionProvider(instance, argAnnotation.suggestion(), logger);
                 if (provider != null) {
                     argument.suggests(provider);
                 }
@@ -441,21 +414,20 @@ public class AnnotationParser {
     /**
      * 创建动态补全提供器
      */
-    private static SuggestionProvider createSuggestionProvider(Object instance, String methodName) {
+    private static SuggestionProvider createSuggestionProvider(Object instance, String methodName, @Nullable final Logger logger) {
         try {
             Method method = instance.getClass().getDeclaredMethod(methodName, CommandSender.class, CommandContext.class, String.class);
             method.setAccessible(true);
-            
+
             return (sender, context, currentInput) -> {
                 try {
                     return (List<String>) method.invoke(instance, sender, context, currentInput);
                 } catch (Exception e) {
-                    logError("Suggestion provider '" + methodName + "' failed", e);
+                    logError(logger, "Suggestion provider '" + methodName + "' failed", e);
                     return java.util.Collections.emptyList();
                 }
             };
         } catch (NoSuchMethodException e) {
-            // 尝试查找无参方法作为备选（虽然不太标准，但有时方便）
             try {
                 Method method = instance.getClass().getDeclaredMethod(methodName);
                 method.setAccessible(true);
@@ -463,31 +435,29 @@ public class AnnotationParser {
                     try {
                         return (List<String>) method.invoke(instance);
                     } catch (Exception ex) {
-                        logError("Suggestion provider '" + methodName + "' failed", ex);
+                        logError(logger, "Suggestion provider '" + methodName + "' failed", ex);
                         return java.util.Collections.emptyList();
                     }
                 };
             } catch (NoSuchMethodException ex) {
-                // 方法未找到
-                logWarn("Suggestion method '" + methodName + "' not found in " + instance.getClass().getName());
+                logWarn(logger, "Suggestion method '" + methodName + "' not found in " + instance.getClass().getName());
                 return null;
             }
         }
     }
 
-    private static void logError(String message, Throwable t) {
-        try {
-            YLib.getYLib().getLogger().error(t, "{}", message);
-        } catch (IllegalStateException ignored) {
-            // YLib 未初始化时（命令解析阶段理论上不会发生），回退到标准错误输出
+    private static void logError(@Nullable Logger logger, String message, Throwable t) {
+        if (logger != null) {
+            logger.error(t, "{}", message);
+        } else {
             System.err.println("[YLib] " + message);
         }
     }
 
-    private static void logWarn(String message) {
-        try {
-            YLib.getYLib().getLogger().warn("{}", message);
-        } catch (IllegalStateException ignored) {
+    private static void logWarn(@Nullable Logger logger, String message) {
+        if (logger != null) {
+            logger.warn("{}", message);
+        } else {
             System.err.println("[YLib] " + message);
         }
     }

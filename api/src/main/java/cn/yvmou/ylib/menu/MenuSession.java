@@ -133,7 +133,32 @@ public final class MenuSession {
         }
     }
 
-    /** 清空全部 session（插件停用 / 重载时调它，避免静态表把旧插件的玩家数据留着）。 */
+    /** 仅清空指定菜单键集合对应的全部 session 与打开状态（按插件卸载隔离用）。 */
+    public static void clearForMenuKeys(java.util.Collection<String> menuKeys) {
+        if (menuKeys == null || menuKeys.isEmpty()) {
+            return;
+        }
+        for (String key : menuKeys) {
+            if (key != null) {
+                SESSIONS.remove(key);
+                OPEN.remove(key);
+            }
+        }
+    }
+
+    /** 仅丢掉某个玩家在指定菜单键集合上的状态（用于单插件退出清理）。 */
+    public static void dropForMenuKeys(java.util.Collection<String> menuKeys, UUID viewer) {
+        if (menuKeys == null || menuKeys.isEmpty() || viewer == null) {
+            return;
+        }
+        for (String key : menuKeys) {
+            if (key != null) {
+                drop(key, viewer);
+            }
+        }
+    }
+
+    /** 清空全部 session（全服停机或测试收尾时调它）。 */
     public static void clear() {
         SESSIONS.clear();
         OPEN.clear();

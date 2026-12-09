@@ -1,6 +1,5 @@
 package cn.yvmou.ylib.menu;
 
-import cn.yvmou.ylib.menu.internal.MenuLog;
 import cn.yvmou.ylib.menu.internal.SymbolState;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
@@ -35,18 +34,9 @@ class MenuBuilderTest {
     /** 箱子界面一行就是 9 格。 */
     private static final int WIDTH = 9;
 
-    private static final List<String> WARNINGS = new ArrayList<String>();
-
     @BeforeAll
     static void setUp() {
         TestServer.install();
-        // 警告出口收进内存，免得打到控制台；部分用例还会读它
-        MenuLog.sink(new java.util.function.Consumer<String>() {
-            @Override
-            public void accept(String message) {
-                WARNINGS.add(message);
-            }
-        });
     }
 
     // ---------- 用例辅助 ----------

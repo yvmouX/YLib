@@ -24,16 +24,20 @@ import java.util.function.Supplier;
  * YLib 核心服务的工厂接口。
  * <p>
  * core 模块通过 {@code META-INF/services/cn.yvmou.ylib.YLibServices} 注册实现，
- * YLib 使用 {@link java.util.ServiceLoader} 发现它。相比 Class.forName 字符串常量，
- * ServiceLoader 在 Shadow 重定位（relocate）后依然可用。
+ * YLib 使用 {@link ServiceLocator} 发现它。
+ * </p>
  */
 public interface YLibServices {
 
-    Logger createLogger();
+    Logger createLogger(@NotNull PluginInfo pluginInfo);
 
-    ConfigurationManager createConfigurationManager(Plugin plugin, Logger logger);
+    ConfigurationManager createConfigurationManager(@NotNull Plugin plugin, @NotNull Logger logger);
 
-    CommandManager createCommandManager(Plugin plugin, Logger logger);
+    CommandManager createCommandManager(
+            @NotNull Plugin plugin,
+            @NotNull Logger logger,
+            @NotNull Supplier<UniversalScheduler> schedulerSupplier
+    );
 
     /**
      * 创建多语言消息服务。
@@ -43,9 +47,9 @@ public interface YLibServices {
     }
 
     /**
-     * 创建 SQLite / MySQL 数据库实例（需调用方自行 {@link Database#open()} 与 {@link Database#close()}）。
+     * 创建绑定到指定插件租约的 SQLite / MySQL / MariaDB 数据库句柄（共享底层 MySQL 连接池，各插件独立表前缀与生命周期）。
      */
-    default Database createDatabase(@NotNull DatabaseConfig config, @Nullable Logger logger) {
+    default Database createDatabase(@NotNull Plugin plugin, @NotNull DatabaseConfig config, @Nullable Logger logger) {
         throw new UnsupportedOperationException("This YLibServices provider does not implement createDatabase");
     }
 
@@ -99,7 +103,7 @@ public interface YLibServices {
     }
 
     /**
-     * 创建跨服消息总线实例（需调用方自行 {@link CrossServerBus#start()} 与 {@link CrossServerBus#close()}）。
+     * 创建跨服消息总线实例（Redis 模式复用全服共享多路复用连接；需调用方 {@link CrossServerBus#start()} 与 {@link CrossServerBus#close()}）。
      */
     default CrossServerBus createCrossServerBus(
             @NotNull Plugin plugin,
@@ -109,5 +113,11 @@ public interface YLibServices {
             @Nullable Logger logger
     ) {
         throw new UnsupportedOperationException("This YLibServices provider does not implement createCrossServerBus");
+    }
+
+    /**
+     * 释放全服共享基础设施（共享 MySQL 连接池与 Redis 多路复用器），仅供 {@code YLibPlugin#onDisable} 或测试收尾调用。
+     */
+    default void shutdownSharedInfrastructure() {
     }
 }

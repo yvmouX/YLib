@@ -34,11 +34,20 @@ import org.jetbrains.annotations.Nullable;
 public interface Logger {
 
     /**
-     * 调试日志。默认**输出**，宿主可用 {@code PluginInfo.setLoggerDebug(false)} 关掉（见 {@code 文档/日志.md}）。
+     * 调试日志。默认**输出**，宿主可通过 {@link #setDebug(boolean)} 或 {@code ylib.setLoggerDebug(false)} 独立开关（仅影响本插件）。
      * <p>
      * 与 {@code info} 的区别不在级别,而在「要不要让最终用户看到」——调试日志是给开发者看的。
      */
     void debug(@NotNull String format, @NotNull Object... args);
+
+    /** 当前日志实例是否启用了 {@code debug} 级别输出。 */
+    default boolean isDebug() {
+        return true;
+    }
+
+    /** 设置当前插件日志实例的 {@code debug} 输出开关（按插件隔离，互不影响）。 */
+    default void setDebug(boolean debug) {
+    }
 
     /** 信息日志。 */
     void info(@NotNull String format, @NotNull Object... args);

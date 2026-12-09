@@ -1,6 +1,5 @@
 package cn.yvmou.ylib.command;
 
-import cn.yvmou.ylib.YLib;
 import cn.yvmou.ylib.command.annotation.AnnotationParser;
 import cn.yvmou.ylib.command.config.CommandConfig;
 import cn.yvmou.ylib.command.config.CommandConfigApplicator;
@@ -48,6 +47,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 public class CommandManagerImpl implements CommandManager {
     private static final String PAPER_COMMANDS_CLASS = "io.papermc.paper.command.brigadier.PaperCommands";
@@ -176,7 +176,7 @@ public class CommandManagerImpl implements CommandManager {
     @Nullable
     private final Server serverOverride;
     @Nullable
-    private final UniversalScheduler schedulerOverride;
+    private final Supplier<UniversalScheduler> schedulerSupplier;
     @NotNull
     private final BrigadierNodeFactory brigadierNodeFactory;
 
@@ -199,11 +199,15 @@ public class CommandManagerImpl implements CommandManager {
     private final AtomicBoolean pendingFoliaForwarding = new AtomicBoolean(false);
 
     public CommandManagerImpl(Plugin plugin, Logger logger) {
-        this(plugin, logger, null, null, null, null);
+        this(plugin, logger, (Supplier<UniversalScheduler>) null);
+    }
+
+    public CommandManagerImpl(Plugin plugin, Logger logger, @Nullable Supplier<UniversalScheduler> schedulerSupplier) {
+        this(plugin, logger, null, null, schedulerSupplier, null);
     }
 
     CommandManagerImpl(Plugin plugin, Logger logger, @Nullable CommandMap commandMapOverride) {
-        this(plugin, logger, commandMapOverride, null, null, null);
+        this(plugin, logger, commandMapOverride, null, (Supplier<UniversalScheduler>) null, null);
     }
 
     CommandManagerImpl(
@@ -213,7 +217,8 @@ public class CommandManagerImpl implements CommandManager {
             @Nullable Server serverOverride,
             @Nullable UniversalScheduler schedulerOverride
     ) {
-        this(plugin, logger, commandMapOverride, serverOverride, schedulerOverride, null);
+        this(plugin, logger, commandMapOverride, serverOverride,
+                schedulerOverride == null ? null : () -> schedulerOverride, null);
     }
 
     CommandManagerImpl(
@@ -224,11 +229,23 @@ public class CommandManagerImpl implements CommandManager {
             @Nullable UniversalScheduler schedulerOverride,
             @Nullable BrigadierNodeFactory brigadierNodeFactoryOverride
     ) {
+        this(plugin, logger, commandMapOverride, serverOverride,
+                schedulerOverride == null ? null : () -> schedulerOverride, brigadierNodeFactoryOverride);
+    }
+
+    private CommandManagerImpl(
+            Plugin plugin,
+            Logger logger,
+            @Nullable CommandMap commandMapOverride,
+            @Nullable Server serverOverride,
+            @Nullable Supplier<UniversalScheduler> schedulerSupplier,
+            @Nullable BrigadierNodeFactory brigadierNodeFactoryOverride
+    ) {
         this.plugin = plugin;
         this.logger = logger;
         this.commandMapOverride = commandMapOverride;
         this.serverOverride = serverOverride;
-        this.schedulerOverride = schedulerOverride;
+        this.schedulerSupplier = schedulerSupplier;
         this.brigadierNodeFactory = brigadierNodeFactoryOverride != null
                 ? brigadierNodeFactoryOverride
                 : ReflectiveBrigadierNodeFactory.INSTANCE;
@@ -361,7 +378,7 @@ public class CommandManagerImpl implements CommandManager {
      */
 
     private void registerClass(@NotNull Object commandInstance) {
-        registerNode(AnnotationParser.parse(commandInstance));
+        registerNode(AnnotationParser.parse(commandInstance, logger));
     }
 
     private synchronized void registerNode(@NotNull CommandNode root) {
@@ -655,10 +672,15 @@ public class CommandManagerImpl implements CommandManager {
 
     @Nullable
     private UniversalScheduler resolveScheduler() {
-        if (schedulerOverride != null) {
-            return schedulerOverride;
+        if (schedulerSupplier != null) {
+            try {
+                return schedulerSupplier.get();
+            } catch (Throwable ex) {
+                logger.warn("获取 YLib 调度器失败: {}", describeThrowable(ex));
+                return null;
+            }
         }
-        YLib ylib = YLib.instance();
+        cn.yvmou.ylib.YLib ylib = cn.yvmou.ylib.YLib.find(plugin);
         if (ylib == null) {
             return null;
         }

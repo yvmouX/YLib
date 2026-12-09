@@ -1,41 +1,68 @@
 package cn.yvmou.ylib.menu.internal;
 
+import cn.yvmou.ylib.YLib;
+import cn.yvmou.ylib.scheduler.UniversalScheduler;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
- * 「下一 tick 再跑」这件事的唯一实现点（同时支持全局调度与 Folia 玩家实体线程调度）。
+ * 按插件隔离的「下一 tick 再跑」调度入口（自动回落至各插件独立的 {@link YLib#getScheduler()}，兼容 Folia 实体线程）。
  */
 public final class MenuScheduler {
 
-    /** 宿主注入的全局「下一 tick 执行」实现；没注入时为 {@code null}。 */
-    private static volatile Consumer<Runnable> sink;
-
-    /** 宿主注入的「在目标玩家实体线程下一 tick 执行」实现（Folia / Canvas 强推荐）。 */
-    private static volatile BiConsumer<Player, Runnable> entitySink;
+    private static final Map<Plugin, Consumer<Runnable>> SINKS =
+            new ConcurrentHashMap<Plugin, Consumer<Runnable>>();
+    private static final Map<Plugin, BiConsumer<Player, Runnable>> ENTITY_SINKS =
+            new ConcurrentHashMap<Plugin, BiConsumer<Player, Runnable>>();
 
     private MenuScheduler() {
     }
 
-    public static void register(Consumer<Runnable> nextTick) {
-        sink = nextTick;
+    public static void register(Plugin plugin, Consumer<Runnable> nextTick) {
+        if (plugin == null) {
+            return;
+        }
+        if (nextTick == null) {
+            SINKS.remove(plugin);
+        } else {
+            SINKS.put(plugin, nextTick);
+        }
     }
 
-    public static void registerEntity(BiConsumer<Player, Runnable> entityNextTick) {
-        entitySink = entityNextTick;
+    public static void registerEntity(Plugin plugin, BiConsumer<Player, Runnable> entityNextTick) {
+        if (plugin == null) {
+            return;
+        }
+        if (entityNextTick == null) {
+            ENTITY_SINKS.remove(plugin);
+        } else {
+            ENTITY_SINKS.put(plugin, entityNextTick);
+        }
+    }
+
+    public static void clear(Plugin plugin) {
+        if (plugin != null) {
+            SINKS.remove(plugin);
+            ENTITY_SINKS.remove(plugin);
+        }
     }
 
     public static void reset() {
-        sink = null;
-        entitySink = null;
+        SINKS.clear();
+        ENTITY_SINKS.clear();
     }
 
-    public static boolean injected() {
-        return sink != null || entitySink != null;
+    public static boolean injected(Plugin plugin) {
+        if (plugin == null) {
+            return false;
+        }
+        return SINKS.containsKey(plugin) || ENTITY_SINKS.containsKey(plugin) || YLib.find(plugin) != null;
     }
 
     public static void runNextTick(Plugin plugin, Runnable task) {
@@ -43,37 +70,46 @@ public final class MenuScheduler {
     }
 
     /**
-     * 在下一 tick 执行 {@code task}；若传入了 {@code viewer} 且注册了实体调度器，
-     * 则保证在目标玩家所属 Folia 区域实体线程运行，杜绝跨区域线程违例。
+     * 在下一 tick 执行 {@code task}；若传入了 {@code viewer}，优先使用对应插件的实体调度器保证 Folia 区域线程安全。
      */
     public static void runNextTick(Plugin plugin, Player viewer, Runnable task) {
         if (task == null) {
             return;
         }
-        BiConsumer<Player, Runnable> injectedEntity = entitySink;
-        if (viewer != null && injectedEntity != null) {
-            try {
-                injectedEntity.accept(viewer, task);
-                return;
-            } catch (RuntimeException failed) {
-                // 回落到下一层策略
-            }
-        }
-        Consumer<Runnable> injected = sink;
-        if (injected != null) {
-            try {
-                injected.accept(task);
-                return;
-            } catch (RuntimeException failed) {
-                // 宿主自己的实现抛了：落到默认回退，而不是把这次刷新丢掉
-            }
-        }
         if (plugin != null) {
+            BiConsumer<Player, Runnable> injectedEntity = ENTITY_SINKS.get(plugin);
+            if (viewer != null && injectedEntity != null) {
+                try {
+                    injectedEntity.accept(viewer, task);
+                    return;
+                } catch (RuntimeException ignored) {
+                }
+            }
+            Consumer<Runnable> injected = SINKS.get(plugin);
+            if (injected != null) {
+                try {
+                    injected.accept(task);
+                    return;
+                } catch (RuntimeException ignored) {
+                }
+            }
+            YLib ylib = YLib.find(plugin);
+            if (ylib != null) {
+                try {
+                    UniversalScheduler scheduler = ylib.getScheduler();
+                    if (viewer != null) {
+                        scheduler.runLater(plugin, viewer, task, 1L);
+                    } else {
+                        scheduler.runLater(plugin, task, 1L);
+                    }
+                    return;
+                } catch (Throwable ignored) {
+                }
+            }
             try {
                 Bukkit.getScheduler().runTask(plugin, task);
                 return;
             } catch (RuntimeException noServer) {
-                // 关服中 / 平台不支持 Bukkit 调度器：落到就地执行，别把刷新吞掉
             }
         }
         task.run();

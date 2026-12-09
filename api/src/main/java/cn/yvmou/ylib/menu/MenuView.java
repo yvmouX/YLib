@@ -262,8 +262,9 @@ public final class MenuView implements MenuControl, MenuContext, InventoryHolder
             fetched = Collections.emptyList();
         }
         if (fetched.size() > perPage) {
-            MenuLog.warn("符号 '" + symbol + "' 每页返回 " + fetched.size() + " 条，超出容量 "
-                    + perPage + "，已截断（数据源没有按 perPage 切片）");
+            MenuLog.warn(MenuRegistry.pluginOfDefinition(definition),
+                    "符号 '" + symbol + "' 每页返回 " + fetched.size() + " 条，超出容量 "
+                            + perPage + "，已截断（数据源没有按 perPage 切片）");
             fetched = new ArrayList<ItemStack>(fetched.subList(0, perPage));
         }
         pageCache.put(symbol, fetched);
@@ -325,8 +326,9 @@ public final class MenuView implements MenuControl, MenuContext, InventoryHolder
             try {
                 value = entry.getValue().apply(this);
             } catch (RuntimeException failure) {
-                MenuLog.warn("符号 '" + state.symbol() + "' 的占位符 {" + entry.getKey()
-                        + "} 求值失败：" + failure);
+                MenuLog.warn(MenuRegistry.pluginOfDefinition(definition),
+                        "符号 '" + state.symbol() + "' 的占位符 {" + entry.getKey()
+                                + "} 求值失败：" + failure);
                 value = "";
             }
             values.put(entry.getKey(), value == null ? "" : value);

@@ -81,6 +81,6 @@ class InputsTest {
     private static Inputs.Pending pending(UUID id, long deadline) {
         AtomicInteger ignored = new AtomicInteger();
         Consumer<String> onAnswer = text -> ignored.incrementAndGet();
-        return new Inputs.Pending(id, onAnswer, ignored::incrementAndGet, deadline);
+        return new Inputs.Pending(null, id, onAnswer, ignored::incrementAndGet, deadline);
     }
 }

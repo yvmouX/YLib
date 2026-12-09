@@ -36,9 +36,9 @@ public final class ServiceLocator {
     public static <T> T locate(Class<T> serviceType, String implSimpleName) {
         Throwable failure = null;
 
-        // 1) Standard ServiceLoader lookup
+        // 1) Standard ServiceLoader lookup (explicitly using serviceType's class loader for shared plugin runtime safety)
         try {
-            ServiceLoader<T> loader = ServiceLoader.load(serviceType);
+            ServiceLoader<T> loader = ServiceLoader.load(serviceType, serviceType.getClassLoader());
             Iterator<T> iterator = loader.iterator();
             while (iterator.hasNext()) {
                 try {

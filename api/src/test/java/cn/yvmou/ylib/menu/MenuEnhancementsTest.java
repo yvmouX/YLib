@@ -14,6 +14,7 @@ import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.InventoryView;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.plugin.Plugin;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -39,7 +40,7 @@ class MenuEnhancementsTest {
 
     @AfterEach
     void cleanup() {
-        Menus.shutdown();
+        Menus.shutdownAll();
     }
 
     @Test
@@ -62,10 +63,11 @@ class MenuEnhancementsTest {
             Player viewer = mock(Player.class);
             when(viewer.getUniqueId()).thenReturn(UUID.randomUUID());
 
+            Plugin plugin = mock(Plugin.class);
             AtomicReference<Player> routedPlayer = new AtomicReference<>();
             AtomicInteger drawCount = new AtomicInteger();
 
-            Menus.entityScheduler((player, task) -> {
+            Menus.entityScheduler(plugin, (player, task) -> {
                 routedPlayer.set(player);
                 task.run();
             });
@@ -92,11 +94,9 @@ class MenuEnhancementsTest {
                 }
             };
 
-            MenuBuilder builder = new MenuBuilder();
-            template.declare(builder);
-            MenuDefinition def = builder.build(template, null);
-
-            MenuView view = MenuView.create(def, viewer, MenuSession.of("t", viewer, 1800L), Collections.emptyMap());
+            MenuDefinition def = Menus.register(plugin, template);
+            Menus.open(def, viewer);
+            MenuView view = MenuRegistry.viewOf(viewer);
             assertEquals(1, drawCount.get());
             assertEquals(Material.DIAMOND, view.renderedAt(0).stack().getType());
 
@@ -151,9 +151,9 @@ class MenuEnhancementsTest {
             when(event.getAction()).thenReturn(InventoryAction.COLLECT_TO_CURSOR);
             when(event.isShiftClick()).thenReturn(false);
 
-            Constructor<MenuRegistry> ctor = MenuRegistry.class.getDeclaredConstructor();
+            Constructor<MenuRegistry> ctor = MenuRegistry.class.getDeclaredConstructor(Plugin.class);
             ctor.setAccessible(true);
-            ctor.newInstance().onClick(event);
+            ctor.newInstance((Plugin) null).onClick(event);
 
             verify(event).setCancelled(true);
             MenuScheduler.reset();

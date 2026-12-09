@@ -6,117 +6,203 @@ import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
+import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.AsyncPlayerChatEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.Plugin;
+import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 /**
- * 聊天输入的 Bukkit 一侧：拦聊天、管生命周期，把回调与容器操作派到玩家所属的调度线程。
- *
- * <h2>线程契约的落点</h2>
- * 聊天事件是异步的，回调却要关/开界面、改草稿；而容器操作在 Folia/Canvas 上只允许玩家
- * 所属区域线程做。所以这里的一切出站动作都经 {@link #dispatch} 按实体调度——
- * Folia/Canvas 上落到玩家区域线程，Paper/Spigot 上就是主线程任务。
+ * 按插件隔离的聊天输入派发器（支持共享运行时单监听器模式与独立单测回落模式）。
  */
 public final class InputRegistry implements Listener {
 
-    /** 宿主显式注入的装配；未注入时回落到 {@link YLib#instance()} 的（尽力而为）。 */
-    private static volatile Plugin plugin;
-    private static volatile UniversalScheduler scheduler;
-    private static volatile boolean listenerRegistered;
+    private static final Object LOCK = new Object();
+    private static final Map<Plugin, UniversalScheduler> SCHEDULERS =
+            new ConcurrentHashMap<Plugin, UniversalScheduler>();
+    private static final Map<Plugin, InputRegistry> LISTENERS =
+            new ConcurrentHashMap<Plugin, InputRegistry>();
+
+    private static volatile InputRegistry sharedListener;
+
+    @Nullable
+    private final Plugin boundPlugin;
 
     public InputRegistry() {
+        this(null);
     }
 
-    /** 宿主装配：事件派发登记一次即可；单测里没有服务端，注册不了不算失败。 */
-    public static void init(Plugin owner, UniversalScheduler injected) {
+    public InputRegistry(@Nullable Plugin boundPlugin) {
+        this.boundPlugin = boundPlugin;
+    }
+
+    /** 由 {@code YLibPlugin#onEnable} 挂载全服唯一的聊天输入监听器。 */
+    public static void attachSharedListener(Plugin runtimePlugin) {
+        if (runtimePlugin == null) {
+            return;
+        }
+        synchronized (LOCK) {
+            if (sharedListener != null) {
+                return;
+            }
+            InputRegistry listener = new InputRegistry(null);
+            try {
+                Bukkit.getPluginManager().registerEvents(listener, runtimePlugin);
+                sharedListener = listener;
+            } catch (RuntimeException noServer) {
+            }
+        }
+    }
+
+    /** 由 {@code YLibPlugin#onDisable} 卸载共享聊天输入监听器。 */
+    public static void detachSharedListener() {
+        InputRegistry listener;
+        synchronized (LOCK) {
+            listener = sharedListener;
+            sharedListener = null;
+        }
+        if (listener != null) {
+            try {
+                HandlerList.unregisterAll(listener);
+            } catch (RuntimeException noServer) {
+            }
+        }
+    }
+
+    /** 为指定插件登记调度器；无共享监听器时为该插件登记独立监听器。 */
+    public static void init(Plugin owner, @Nullable UniversalScheduler injected) {
         if (owner == null) {
             throw new IllegalArgumentException("ChatInput.init 的 plugin 是 null");
         }
-        plugin = owner;
-        scheduler = injected;
-        if (listenerRegistered) {
+        if (injected != null) {
+            SCHEDULERS.put(owner, injected);
+        }
+        if (sharedListener != null) {
+            return;
+        }
+        InputRegistry listener = new InputRegistry(owner);
+        if (LISTENERS.putIfAbsent(owner, listener) != null) {
             return;
         }
         try {
-            Bukkit.getPluginManager().registerEvents(new InputRegistry(), owner);
-            listenerRegistered = true;
+            Bukkit.getPluginManager().registerEvents(listener, owner);
         } catch (RuntimeException noServer) {
-            // 单测里没有服务端：注册不了不该成为失败原因（状态机本身不需要监听器）
+            LISTENERS.remove(owner, listener);
         }
     }
 
-    /**
-     * 开始一次提问：登记等待，再把「关界面 + 发问」派到玩家所属线程。
-     * 登记在派发之前：问出去的那一瞬起，答案就已经有地方去了。
-     */
-    public static void ask(Player player, String prompt, Consumer<String> onAnswer, Runnable onCancel, long timeoutMs) {
-        Inputs.put(new Inputs.Pending(player.getUniqueId(), onAnswer, onCancel,
-                System.currentTimeMillis() + timeoutMs));
-        dispatch(player, () -> {
+    /** 发起一次归属于 {@code owner} 的聊天栏提问。 */
+    public static void ask(
+            Plugin owner,
+            Player player,
+            String prompt,
+            Consumer<String> onAnswer,
+            Runnable onCancel,
+            long timeoutMs
+    ) {
+        Inputs.put(new Inputs.Pending(
+                owner,
+                player.getUniqueId(),
+                onAnswer,
+                onCancel,
+                System.currentTimeMillis() + timeoutMs
+        ));
+        dispatch(owner, player, () -> {
             try {
                 player.closeInventory();
             } catch (Throwable noServer) {
-                // 关服中或单测环境：关不掉也不该打断这次提问
             }
             player.sendMessage(prompt);
         });
     }
 
-    /** 玩家此刻挂着的提问作废，不跑任何回调（菜单重开、玩家改主意时调）。 */
+    /** 玩家此刻挂着的提问作废，不跑任何回调。 */
     public static void cancel(UUID playerId) {
         Inputs.take(playerId);
     }
 
-    /** 宿主禁用：全部作废，并把监听器标记复位（Bukkit 会随禁用注销监听器，再装配要能重新登记）。 */
-    public static void shutdown() {
-        Inputs.clear();
-        listenerRegistered = false;
-    }
-
-    /** 抢在其它监听器之前拿走这句话：{@code LOWEST} 保证看到的还是原文。 */
-    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = false)
-    public void onChat(AsyncPlayerChatEvent event) {
-        Inputs.Pending pending = Inputs.take(event.getPlayer().getUniqueId());
-        if (pending == null) {
+    /** 仅释放归属于 {@code owner} 的挂起提问、调度器与独立监听器，绝不影响其他插件。 */
+    public static void shutdown(@Nullable Plugin owner) {
+        if (owner == null) {
             return;
         }
-        // 这句话是给提问的，不再外传（否则全服都会看见玩家填的内容）
+        SCHEDULERS.remove(owner);
+        Inputs.clearForPlugin(owner);
+        InputRegistry listener = LISTENERS.remove(owner);
+        if (listener != null) {
+            try {
+                HandlerList.unregisterAll(listener);
+            } catch (RuntimeException noServer) {
+            }
+        }
+    }
+
+    /** 清空全部插件的聊天输入状态（停服或测试收尾用）。 */
+    public static void shutdownAll() {
+        detachSharedListener();
+        for (InputRegistry listener : new ArrayList<InputRegistry>(LISTENERS.values())) {
+            try {
+                HandlerList.unregisterAll(listener);
+            } catch (RuntimeException noServer) {
+            }
+        }
+        LISTENERS.clear();
+        SCHEDULERS.clear();
+        Inputs.clear();
+    }
+
+    private boolean handles(@Nullable Inputs.Pending pending) {
+        if (pending == null) {
+            return false;
+        }
+        return boundPlugin == null || boundPlugin.equals(pending.owner());
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = false)
+    public void onChat(AsyncPlayerChatEvent event) {
+        UUID uuid = event.getPlayer().getUniqueId();
+        Inputs.Pending peeked = Inputs.peek(uuid);
+        if (!handles(peeked)) {
+            return;
+        }
+        if (!Inputs.removeExact(uuid, peeked)) {
+            return;
+        }
         event.setCancelled(true);
         String raw = event.getMessage();
-        if (Inputs.Decision.of(raw, pending.deadline()) == Inputs.Decision.CANCEL) {
-            if (pending.onCancel() != null) {
-                dispatch(event.getPlayer(), pending.onCancel());
+        if (Inputs.Decision.of(raw, peeked.deadline()) == Inputs.Decision.CANCEL) {
+            if (peeked.onCancel() != null) {
+                dispatch(peeked.owner(), event.getPlayer(), peeked.onCancel());
             }
             return;
         }
-        if (pending.onAnswer() != null) {
+        if (peeked.onAnswer() != null) {
             String answer = raw == null ? "" : raw.trim();
-            dispatch(event.getPlayer(), () -> pending.onAnswer().accept(answer));
+            dispatch(peeked.owner(), event.getPlayer(), () -> peeked.onAnswer().accept(answer));
         }
     }
 
-    /** 退服：提问作废，不回调（那时玩家已经不在，开界面只会报错）。 */
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
-        Inputs.take(event.getPlayer().getUniqueId());
+        UUID uuid = event.getPlayer().getUniqueId();
+        Inputs.Pending peeked = Inputs.peek(uuid);
+        if (handles(peeked)) {
+            Inputs.removeExact(uuid, peeked);
+        }
     }
 
-    /**
-     * 出站动作（回调、关界面、发问）的唯一出口：一律按实体调度落到玩家所属线程。
-     * 装配缺失（单测、YLib 未初始化）时就地执行——意图不该因为拿不到调度器而消失，
-     * 与菜单包 {@code MenuScheduler} 的回退是同一个道理。
-     */
-    static void dispatch(Player player, Runnable action) {
+    static void dispatch(@Nullable Plugin owner, Player player, Runnable action) {
         if (action == null) {
             return;
         }
-        Plugin owner = pluginOf();
-        UniversalScheduler s = schedulerOf();
+        UniversalScheduler s = schedulerOf(owner);
         if (owner == null || s == null) {
             action.run();
             return;
@@ -124,22 +210,16 @@ public final class InputRegistry implements Listener {
         s.runTask(owner, player, action);
     }
 
-    private static Plugin pluginOf() {
-        Plugin bound = plugin;
+    @Nullable
+    private static UniversalScheduler schedulerOf(@Nullable Plugin owner) {
+        if (owner == null) {
+            return null;
+        }
+        UniversalScheduler bound = SCHEDULERS.get(owner);
         if (bound != null) {
             return bound;
         }
-        YLib lib = YLib.instance();
-        return lib == null ? null : lib.getPlugin();
-    }
-
-    private static UniversalScheduler schedulerOf() {
-        UniversalScheduler bound = scheduler;
-        if (bound != null) {
-            return bound;
-        }
-        // init 未显式注入时按 YLib.instance() 的约定兜底：拿不到只说明「没有服务端」
-        YLib lib = YLib.instance();
+        YLib lib = YLib.find(owner);
         if (lib == null) {
             return null;
         }

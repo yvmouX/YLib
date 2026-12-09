@@ -65,7 +65,7 @@ class DynamicMenuTest {
 
     @AfterEach
     void cleanup() {
-        Menus.shutdown();
+        Menus.shutdownAll();
     }
 
     @Test
@@ -152,7 +152,7 @@ class DynamicMenuTest {
             Menus.init(plugin);
             assertNotNull(registered.get());
 
-            Menus.shutdown();
+            Menus.shutdown(plugin);
 
             handlerList.verify(() -> HandlerList.unregisterAll(registered.get()), times(1));
             handlerList.verify(() -> HandlerList.unregisterAll(plugin), never());

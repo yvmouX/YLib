@@ -108,7 +108,7 @@ public final class MenuConfigLoader {
      * @param yaml     {@link #readAll} 读到的配置；{@code null} 表示没有文件
      * @param declared 代码里声明过的符号名；布局里出现没声明过的符号属于配置写错（新增符号要动代码）
      */
-    public static String[] readLayout(YamlConfiguration yaml, String path, MenuTemplate template,
+    public static String[] readLayout(Plugin plugin, YamlConfiguration yaml, String path, MenuTemplate template,
                                       Set<String> declared) {
         String[] defaults = template.layout();
         if (yaml == null || !yaml.contains(KEY_LAYOUT)) {
@@ -125,7 +125,7 @@ public final class MenuConfigLoader {
             }
             return candidate;
         } catch (MenuConfigException unusable) {
-            MenuLog.warn(path + " 的 layout 用不了：" + unusable.getMessage() + "；已整份回退代码里的布局");
+            MenuLog.warn(plugin, path + " 的 layout 用不了：" + unusable.getMessage() + "；已整份回退代码里的布局");
             return defaults;
         }
     }
@@ -137,10 +137,10 @@ public final class MenuConfigLoader {
             return;
         }
         String path = pathOf(definition.template(), config);
-        mergeItems(definition, path, yaml);
+        mergeItems(plugin, definition, path, yaml);
         // 升级友好：把代码里有、文件里还没有的键补进去（老配置文件因此不必手动改）
         fillMissing(plugin, definition, path, yaml, config.generateDefault());
-        rejectUnknownTopLevelKeys(path, yaml);
+        rejectUnknownTopLevelKeys(plugin, path, yaml);
     }
 
     /** {@code @MenuConfig.path} 的取值与检查；两条读取路径都要用。 */
@@ -252,7 +252,7 @@ public final class MenuConfigLoader {
     // ---------- 合并 ----------
 
     /** 把 yml 里的 items 叠加到定义上：写了的以文件为准，缺的回落代码默认值。 */
-    private static void mergeItems(MenuDefinition definition, String path, YamlConfiguration yaml) {
+    private static void mergeItems(Plugin plugin, MenuDefinition definition, String path, YamlConfiguration yaml) {
         ConfigurationSection items = yaml.getConfigurationSection("items");
         if (items == null) {
             return;
@@ -262,22 +262,22 @@ public final class MenuConfigLoader {
             seen.add(key);
             SymbolState state = definition.stateByConfigKey(key);
             if (state == null) {
-                MenuLog.warn("配置项 items." + key + " 未在布局中使用，已忽略（" + path + "）");
+                MenuLog.warn(plugin, "配置项 items." + key + " 未在布局中使用，已忽略（" + path + "）");
                 continue;
             }
             if (state.isPaged()) {
-                MenuLog.warn("items." + key + " 是分页符号：条目由数据决定，"
+                MenuLog.warn(plugin, "items." + key + " 是分页符号：条目由数据决定，"
                         + "配置里的 material / name / lore 不生效（" + path + "）");
                 continue;
             }
             ConfigurationSection section = items.getConfigurationSection(key);
             if (section == null) {
-                MenuLog.warn("items." + key + " 不是一段配置（缺 material / name / lore），已忽略（"
+                MenuLog.warn(plugin, "items." + key + " 不是一段配置（缺 material / name / lore），已忽略（"
                         + path + "）");
                 continue;
             }
-            applyItem(definition, state, section, path, key);
-            bindActions(state, section, path, key);
+            applyItem(plugin, definition, state, section, path, key);
+            bindActions(plugin, state, section, path, key);
         }
         // 布局里没配的符号：用代码默认值，不报错（这是最正常的情况）
     }
@@ -330,17 +330,17 @@ public final class MenuConfigLoader {
             return;
         }
         if (!generateDefault) {
-            MenuLog.warn(path + " 有 " + missing + " 个符号的配置项缺失，但 "
+            MenuLog.warn(plugin, path + " 有 " + missing + " 个符号的配置项缺失，但 "
                     + "@MenuConfig(generateDefault = false)：本库不替你写这个文件");
             return;
         }
         File file = fileOf(plugin, path);
         try {
             yaml.save(file);
-            MenuLog.warn(path + " 补齐了 " + missing + " 个新版本的配置项（已有的值都没动）");
+            MenuLog.warn(plugin, path + " 补齐了 " + missing + " 个新版本的配置项（已有的值都没动）");
         } catch (Exception failure) {
             // 写不进去不算致命：运行期用的是代码默认值，界面照常
-            MenuLog.warn(path + " 补齐配置项失败: " + failure.getMessage());
+            MenuLog.warn(plugin, path + " 补齐配置项失败: " + failure.getMessage());
         }
     }
 
@@ -400,15 +400,15 @@ public final class MenuConfigLoader {
     }
 
     /** 合并一格物品：逐个字段「文件里有就用文件，没有就回落代码默认值」。 */
-    private static void applyItem(MenuDefinition definition, SymbolState state,
+    private static void applyItem(Plugin plugin, MenuDefinition definition, SymbolState state,
                                   ConfigurationSection section, String path, String key) {
         Items base = state.items();
         if (base == null) {
-            MenuLog.warn("items." + key + " 对应的符号没有代码默认物品，无法合并（" + path + "）");
+            MenuLog.warn(plugin, "items." + key + " 对应的符号没有代码默认物品，无法合并（" + path + "）");
             return;
         }
         if (base.rawStack() != null) {
-            MenuLog.warn("items." + key + " 对应的符号是 of(ItemStack) 直接接管的成品物品，"
+            MenuLog.warn(plugin, "items." + key + " 对应的符号是 of(ItemStack) 直接接管的成品物品，"
                     + "配置覆盖不生效（" + path + "）");
             return;
         }
@@ -417,7 +417,7 @@ public final class MenuConfigLoader {
                     || section.isString("name")
                     || (section.isList("lore") && !section.getStringList("lore").isEmpty());
             if (hasVisualOverride) {
-                MenuLog.warn("items." + key + " 对应的符号是 ofStack(函数) 动态生成的成品物品，"
+                MenuLog.warn(plugin, "items." + key + " 对应的符号是 ofStack(函数) 动态生成的成品物品，"
                         + "配置里的 material / name / lore 不生效（" + path + "）");
             }
             return;
@@ -429,13 +429,13 @@ public final class MenuConfigLoader {
             String material = section.getString("material");
             if (base.dynamicMaterial()) {
                 // 动态材质的格子：材质是数据而不是外观，写死它等于把「跟着数据变」这件事关掉
-                MenuLog.warn("items." + key + " 的材质由代码按数据算（of(函数)），"
+                MenuLog.warn(plugin, "items." + key + " 的材质由代码按数据算（of(函数)），"
                         + "配置里的 material 不生效（" + path + "）");
             } else {
                 Material resolved = Items.resolve(material);
                 // 认不出来 → 用代码默认材质并警告，而不是整条不生效：一个名字打错不该丢掉整格的文案
                 if (resolved == null) {
-                    MenuLog.warn("items." + key + ".material 认不出来: " + material + Items.suggest(material)
+                    MenuLog.warn(plugin, "items." + key + ".material 认不出来: " + material + Items.suggest(material)
                             + "，先用代码默认材质（" + path + "）");
                 } else {
                     // 只把材质这一项标成「文件给的」；名字 / lore 仍走同一套回落规则
@@ -455,27 +455,24 @@ public final class MenuConfigLoader {
 
     /**
      * 绑定 yml 的 {@code actions}：一旦配了，它**完全接管**这一格的点击行为。
-     * <p>
-     * 代码里的 {@code .onClick(...)} 被忽略，并在启动日志里提示一句——否则同一格上跑着两套逻辑，
-     * 表现是「点了做了两件事」或者「改了配置却没反应」，两种都很难查。
      */
-    private static void bindActions(SymbolState state, ConfigurationSection section,
+    private static void bindActions(Plugin plugin, SymbolState state, ConfigurationSection section,
                                     String path, String key) {
         if (!section.isList("actions")) {
             return;
         }
-        List<ActionSpec> specs = parseActions(section, path, key);
+        List<ActionSpec> specs = parseActions(plugin, section, path, key);
         if (specs.isEmpty()) {
             return;
         }
         if (state.hasClick()) {
-            MenuLog.warn("items." + key + " 配了 actions，代码里的 onClick 被忽略（" + path + "）");
+            MenuLog.warn(plugin, "items." + key + " 配了 actions，代码里的 onClick 被忽略（" + path + "）");
         }
-        state.actionClick(ActionBinder.bind(specs, MenuActionsHolder.get()));
+        state.actionClick(ActionBinder.bind(specs, MenuActionsHolder.get(plugin)));
     }
 
     /** 解析 {@code actions} 列表；单条坏掉只跳过那一条并记警告，不让整个插件启动失败。 */
-    private static List<ActionSpec> parseActions(ConfigurationSection section, String path, String key) {
+    private static List<ActionSpec> parseActions(Plugin plugin, ConfigurationSection section, String path, String key) {
         List<ActionSpec> specs = new ArrayList<ActionSpec>();
         List<?> raw = section.getList("actions");
         if (raw == null) {
@@ -483,7 +480,7 @@ public final class MenuConfigLoader {
         }
         for (Object element : raw) {
             if (!(element instanceof java.util.Map)) {
-                MenuLog.warn("items." + key + ".actions 里有一项不是「type: ...」这种写法，已跳过（"
+                MenuLog.warn(plugin, "items." + key + ".actions 里有一项不是「type: ...」这种写法，已跳过（"
                         + path + "）");
                 continue;
             }
@@ -491,14 +488,14 @@ public final class MenuConfigLoader {
             Object type = map.get("type");
             ActionKind kind = ActionKind.parse(type == null ? null : String.valueOf(type));
             if (kind == null) {
-                MenuLog.warn("items." + key + ".actions 里有认不出来的 type: " + type
+                MenuLog.warn(plugin, "items." + key + ".actions 里有认不出来的 type: " + type
                         + "（可用：" + ActionKind.describeAll() + "）（" + path + "）");
                 continue;
             }
             String parameter = kind.parameter();
             String argument = parameter == null ? null : string(map.get(parameter));
             if (parameter != null && (argument == null || argument.isEmpty())) {
-                MenuLog.warn("items." + key + ".actions 的 " + kind.name().toLowerCase(java.util.Locale.ROOT)
+                MenuLog.warn(plugin, "items." + key + ".actions 的 " + kind.name().toLowerCase(java.util.Locale.ROOT)
                         + " 缺参数 " + parameter + "，已跳过（" + path + "）");
                 continue;
             }
@@ -512,11 +509,11 @@ public final class MenuConfigLoader {
     }
 
     /** 认不认识的顶层键：记一条警告（可能是旧版本留下的），不影响其余部分。 */
-    private static void rejectUnknownTopLevelKeys(String path, YamlConfiguration yaml) {
+    private static void rejectUnknownTopLevelKeys(Plugin plugin, String path, YamlConfiguration yaml) {
         Set<String> known = new LinkedHashSet<String>(Arrays.asList("version", KEY_LAYOUT, "items"));
         for (String key : yaml.getKeys(false)) {
             if (!known.contains(key)) {
-                MenuLog.warn(path + " 里有不认识的顶层键 " + key + "（不生效；可能是旧版本留下的）");
+                MenuLog.warn(plugin, path + " 里有不认识的顶层键 " + key + "（不生效；可能是旧版本留下的）");
             }
         }
     }
@@ -535,7 +532,7 @@ public final class MenuConfigLoader {
                                 YamlConfiguration yaml, MenuConfig config, int fileVersion) {
         String method = config.migrate();
         if (method == null || method.trim().isEmpty()) {
-            MenuLog.warn(path + " 的 version=" + fileVersion + " 低于代码的 version=" + config.version()
+            MenuLog.warn(plugin, path + " 的 version=" + fileVersion + " 低于代码的 version=" + config.version()
                     + "，但没有声明 migrate：文件按原样读取");
             return;
         }
@@ -555,7 +552,7 @@ public final class MenuConfigLoader {
         } catch (Exception failure) {
             throw new MenuConfigException(path + " 迁移后写回失败: " + failure.getMessage(), failure);
         }
-        MenuLog.warn(path + " 已从 version=" + fileVersion + " 迁移到 " + config.version()
+        MenuLog.warn(plugin, path + " 已从 version=" + fileVersion + " 迁移到 " + config.version()
                 + "，原文件备份为 " + backup.getName());
     }
 

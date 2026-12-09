@@ -1,43 +1,76 @@
 package cn.yvmou.ylib.menu.internal;
 
+import cn.yvmou.ylib.YLib;
 import org.bukkit.Bukkit;
+import org.bukkit.plugin.Plugin;
 
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 /**
- * 菜单框架自己的日志出口。
- * <p>
- * 与「抛异常」的分工：<b>代码写错 → 抛</b>（布局、符号、perPage 这类，是模板作者的问题，
- * 当场炸最省事）；<b>配置脏数据 → 记日志并继续</b>（服主写错一个材质名不该让整个菜单打不开）。
- * 这里只管后者。
- * <p>
- * 宿主可以接管出口（{@link #sink}）把警告转进自己的日志器；不接管就打控制台。
+ * 按插件隔离的菜单框架警告日志出口。
  */
 public final class MenuLog {
 
-    private static volatile Consumer<String> sink;
+    private static final Map<Plugin, Consumer<String>> SINKS =
+            new ConcurrentHashMap<Plugin, Consumer<String>>();
 
     private MenuLog() {
     }
 
-    /** 接管日志出口（例如转给宿主自己的 Logger）。 */
-    public static void sink(Consumer<String> consumer) {
-        sink = consumer;
+    /** 为指定插件接管菜单警告日志出口；传 {@code null} 移除接管。 */
+    public static void sink(Plugin plugin, Consumer<String> consumer) {
+        if (plugin == null) {
+            return;
+        }
+        if (consumer == null) {
+            SINKS.remove(plugin);
+        } else {
+            SINKS.put(plugin, consumer);
+        }
     }
 
-    /** 当前出口；{@code null} 表示打控制台。 */
-    public static Consumer<String> sink() {
-        return sink;
+    /** 查询指定插件当前配置的日志出口；未配置返回 {@code null}。 */
+    public static Consumer<String> sink(Plugin plugin) {
+        return plugin == null ? null : SINKS.get(plugin);
+    }
+
+    /** 清理指定插件的日志出口。 */
+    public static void clear(Plugin plugin) {
+        if (plugin != null) {
+            SINKS.remove(plugin);
+        }
+    }
+
+    /** 清空全部插件的日志出口。 */
+    public static void clearAll() {
+        SINKS.clear();
     }
 
     public static void warn(String message) {
-        Consumer<String> current = sink;
-        if (current != null) {
-            current.accept(message);
-            return;
+        warn(null, message);
+    }
+
+    public static void warn(Plugin plugin, String message) {
+        if (plugin != null) {
+            Consumer<String> current = SINKS.get(plugin);
+            if (current != null) {
+                current.accept(message);
+                return;
+            }
+            YLib ylib = YLib.find(plugin);
+            if (ylib != null) {
+                try {
+                    ylib.getLogger().warn("菜单: {}", message);
+                    return;
+                } catch (Throwable ignored) {
+                }
+            }
         }
         try {
-            Bukkit.getLogger().warning("[YLib] 菜单: " + message);
+            String prefix = plugin == null ? "[YLib]" : "[" + plugin.getName() + "]";
+            Bukkit.getLogger().warning(prefix + " 菜单: " + message);
         } catch (RuntimeException noServer) {
             // 单测里没有服务端：日志不该成为失败原因
         }

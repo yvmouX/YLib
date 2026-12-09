@@ -2,6 +2,7 @@ package cn.yvmou.ylib.bossbar;
 
 import cn.yvmou.ylib.bedrock.BedrockHudCodec;
 import cn.yvmou.ylib.logger.Logger;
+import cn.yvmou.ylib.runtime.SharedEventBridge;
 import cn.yvmou.ylib.scheduler.UniversalScheduler;
 import cn.yvmou.ylib.text.TextRenderer;
 import cn.yvmou.ylib.utils.LegacyCodes;
@@ -61,6 +62,8 @@ public final class BossBarServiceImpl implements BossBarService {
             new ConcurrentHashMap<UUID, ConcurrentHashMap<String, BarEntry>>();
     private final AtomicBoolean closed = new AtomicBoolean(false);
     @Nullable
+    private final AutoCloseable sharedQuitHook;
+    @Nullable
     private final Listener quitListener;
 
     public BossBarServiceImpl(
@@ -81,7 +84,14 @@ public final class BossBarServiceImpl implements BossBarService {
         this.schedulerSupplier = Objects.requireNonNull(schedulerSupplier, "schedulerSupplier");
         this.logger = logger;
         this.stoppingOverride = stoppingOverride;
-        this.quitListener = registerQuitListener(plugin);
+        AutoCloseable hook = SharedEventBridge.registerQuitHook(this::onPlayerQuit);
+        if (hook != null) {
+            this.sharedQuitHook = hook;
+            this.quitListener = null;
+        } else {
+            this.sharedQuitHook = null;
+            this.quitListener = registerQuitListener(plugin);
+        }
     }
 
     @Override
@@ -299,6 +309,12 @@ public final class BossBarServiceImpl implements BossBarService {
     @Override
     public void shutdown() {
         closed.set(true);
+        if (sharedQuitHook != null) {
+            try {
+                sharedQuitHook.close();
+            } catch (Throwable ignored) {
+            }
+        }
         if (quitListener != null) {
             try {
                 HandlerList.unregisterAll(quitListener);

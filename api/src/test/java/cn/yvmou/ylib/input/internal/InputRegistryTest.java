@@ -53,13 +53,13 @@ class InputRegistryTest {
 
     @AfterEach
     void tearDown() {
-        InputRegistry.shutdown();
+        InputRegistry.shutdownAll();
     }
 
     @Test
     @DisplayName("ask：关界面与发问交给调度器的实体重载，登记时不就地执行")
     void askDefersCloseAndPrompt() {
-        InputRegistry.ask(player, "提示", answer -> { }, null, 60_000L);
+        InputRegistry.ask(plugin, player, "提示", answer -> { }, null, 60_000L);
 
         ArgumentCaptor<Runnable> tasks = ArgumentCaptor.forClass(Runnable.class);
         verify(scheduler, times(1)).runTask(same(plugin), same(player), tasks.capture());
@@ -74,7 +74,7 @@ class InputRegistryTest {
     @DisplayName("取值：消息被吞，答案经调度器送到 onAnswer（已去首尾空白）")
     void submitDeliversAnswerViaScheduler() {
         AtomicReference<String> answer = new AtomicReference<>();
-        InputRegistry.ask(player, "提示", answer::set, null, 60_000L);
+        InputRegistry.ask(plugin, player, "提示", answer::set, null, 60_000L);
 
         AsyncPlayerChatEvent event = chat("  答案  ");
         new InputRegistry().onChat(event);
@@ -93,7 +93,7 @@ class InputRegistryTest {
     void cancelWordGoesToOnCancel() {
         AtomicInteger cancelled = new AtomicInteger();
         AtomicInteger answered = new AtomicInteger();
-        InputRegistry.ask(player, "提示", text -> answered.incrementAndGet(),
+        InputRegistry.ask(plugin, player, "提示", text -> answered.incrementAndGet(),
                 cancelled::incrementAndGet, 60_000L);
 
         new InputRegistry().onChat(chat("取消"));
@@ -109,7 +109,7 @@ class InputRegistryTest {
     @DisplayName("过期：时限之后的第一句话按取消处理")
     void expiredPendingActsAsCancel() {
         AtomicInteger cancelled = new AtomicInteger();
-        InputRegistry.ask(player, "提示", answer -> { }, cancelled::incrementAndGet, -1L);
+        InputRegistry.ask(plugin, player, "提示", answer -> { }, cancelled::incrementAndGet, -1L);
 
         new InputRegistry().onChat(chat("迟到的答案"));
 
@@ -123,7 +123,7 @@ class InputRegistryTest {
     @DisplayName("退服：状态直接作废，之后的聊天原样放行、不跑回调")
     void quitDropsPendingSilently() {
         AtomicReference<String> answer = new AtomicReference<>();
-        InputRegistry.ask(player, "提示", answer::set, null, 60_000L);
+        InputRegistry.ask(plugin, player, "提示", answer::set, null, 60_000L);
 
         PlayerQuitEvent quit = mock(PlayerQuitEvent.class);
         when(quit.getPlayer()).thenReturn(player);
@@ -150,7 +150,7 @@ class InputRegistryTest {
     @DisplayName("dispatch：装配齐全时按实体调度，回调不就地执行")
     void dispatchGoesThroughScheduler() {
         Runnable action = () -> { };
-        InputRegistry.dispatch(player, action);
+        InputRegistry.dispatch(plugin, player, action);
 
         verify(scheduler).runTask(same(plugin), same(player), same(action));
     }
@@ -158,10 +158,10 @@ class InputRegistryTest {
     @Test
     @DisplayName("dispatch：没注入调度器时（单测、YLib 未初始化）就地执行")
     void dispatchFallsBackToInline() {
-        InputRegistry.init(plugin, null);   // 清掉注入，模拟未装配
+        InputRegistry.shutdown(plugin);   // 清掉注入，模拟未装配
         AtomicInteger ran = new AtomicInteger();
 
-        InputRegistry.dispatch(player, ran::incrementAndGet);
+        InputRegistry.dispatch(plugin, player, ran::incrementAndGet);
 
         assertEquals(1, ran.get(), "拿不到调度器时应就地跑，而不是把回调吞掉");
         verifyNoInteractions(scheduler);
@@ -171,7 +171,7 @@ class InputRegistryTest {
     @DisplayName("cancel：摘掉挂着的提问，不跑任何回调")
     void cancelDropsPendingSilently() {
         AtomicInteger answered = new AtomicInteger();
-        InputRegistry.ask(player, "提示", text -> answered.incrementAndGet(), null, 60_000L);
+        InputRegistry.ask(plugin, player, "提示", text -> answered.incrementAndGet(), null, 60_000L);
 
         InputRegistry.cancel(player.getUniqueId());
         AsyncPlayerChatEvent event = chat("答案");

@@ -50,7 +50,7 @@ class DialogServiceAndRegistryTest {
 
     @AfterEach
     void cleanupMenus() {
-        Menus.shutdown();
+        Menus.shutdownAll();
     }
 
     /** 记录全部 show / close 调用与回调执行器的伪后端。 */

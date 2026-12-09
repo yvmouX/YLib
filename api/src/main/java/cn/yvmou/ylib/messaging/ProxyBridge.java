@@ -1,6 +1,5 @@
 package cn.yvmou.ylib.messaging;
 
-import cn.yvmou.ylib.YLib;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.messaging.Messenger;
@@ -49,17 +48,6 @@ public final class ProxyBridge {
         if (messenger.isOutgoingChannelRegistered(plugin, BUNGEECORD_CHANNEL)) {
             messenger.unregisterOutgoingPluginChannel(plugin, BUNGEECORD_CHANNEL);
         }
-    }
-
-    /**
-     * 将在线玩家切换至代理中的目标子服（使用已初始化的 {@link YLib#getYLib()} 插件实例）。
-     *
-     * @param player       目标在线玩家
-     * @param targetServer 代理端配置的服务器名称
-     * @return 是否成功发送切服指令
-     */
-    public static boolean connect(@NotNull Player player, @NotNull String targetServer) {
-        return connect(YLib.getYLib().getPlugin(), player, targetServer);
     }
 
     /**

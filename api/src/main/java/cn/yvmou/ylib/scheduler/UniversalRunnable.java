@@ -5,6 +5,11 @@ import org.bukkit.Location;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.NotNull;
 
+import java.util.Objects;
+
+/**
+ * 类似 {@code BukkitRunnable} 的跨平台任务基类，所有调度重载均显式绑定所属 {@link Plugin}。
+ */
 public class UniversalRunnable implements Runnable {
     private UniversalTask task;
 
@@ -21,118 +26,64 @@ public class UniversalRunnable implements Runnable {
     @NotNull
     public synchronized UniversalTask runTask(@NotNull Plugin plugin) throws IllegalArgumentException, IllegalStateException {
         checkNotYetScheduled();
-        return setupTask(getScheduler().runTask(plugin, this));
-    }
-
-    @NotNull
-    public synchronized UniversalTask runTask() throws IllegalArgumentException, IllegalStateException {
-        checkNotYetScheduled();
-        return setupTask(getScheduler().runTask(this));
+        return setupTask(getScheduler(plugin).runTask(plugin, this));
     }
 
     @NotNull
     public synchronized UniversalTask runTask(@NotNull Plugin plugin, @NotNull Location location) throws IllegalArgumentException, IllegalStateException {
         checkNotYetScheduled();
-        return setupTask(getScheduler().runTask(plugin, location, this));
-    }
-
-    @NotNull
-    public synchronized UniversalTask runTask(@NotNull Location location) throws IllegalArgumentException, IllegalStateException {
-        checkNotYetScheduled();
-        return setupTask(getScheduler().runTask(location, this));
+        return setupTask(getScheduler(plugin).runTask(plugin, location, this));
     }
 
     @NotNull
     public synchronized UniversalTask runAsync(@NotNull Plugin plugin) throws IllegalArgumentException, IllegalStateException {
         checkNotYetScheduled();
-        return setupTask(getScheduler().runAsync(plugin, this));
-    }
-
-    @NotNull
-    public synchronized UniversalTask runAsync() throws IllegalArgumentException, IllegalStateException {
-        checkNotYetScheduled();
-        return setupTask(getScheduler().runAsync(this));
+        return setupTask(getScheduler(plugin).runAsync(plugin, this));
     }
 
     @NotNull
     public synchronized UniversalTask runLater(@NotNull Plugin plugin, long delay) throws IllegalArgumentException, IllegalStateException {
         checkNotYetScheduled();
-        return setupTask(getScheduler().runLater(plugin, this, delay));
-    }
-
-    @NotNull
-    public synchronized UniversalTask runLater(long delay) throws IllegalArgumentException, IllegalStateException {
-        checkNotYetScheduled();
-        return setupTask(getScheduler().runLater(this, delay));
+        return setupTask(getScheduler(plugin).runLater(plugin, this, delay));
     }
 
     @NotNull
     public synchronized UniversalTask runLater(@NotNull Plugin plugin, @NotNull Location location, long delay) throws IllegalArgumentException, IllegalStateException {
         checkNotYetScheduled();
-        return setupTask(getScheduler().runLater(plugin, location, this, delay));
-    }
-
-    @NotNull
-    public synchronized UniversalTask runLater(@NotNull Location location, long delay) throws IllegalArgumentException, IllegalStateException {
-        checkNotYetScheduled();
-        return setupTask(getScheduler().runLater(location, this, delay));
+        return setupTask(getScheduler(plugin).runLater(plugin, location, this, delay));
     }
 
     @NotNull
     public synchronized UniversalTask runLaterAsync(@NotNull Plugin plugin, long delay) throws IllegalArgumentException, IllegalStateException {
         checkNotYetScheduled();
-        return setupTask(getScheduler().runLaterAsync(plugin, this, delay));
-    }
-
-    @NotNull
-    public synchronized UniversalTask runLaterAsync(long delay) throws IllegalArgumentException, IllegalStateException {
-        checkNotYetScheduled();
-        return setupTask(getScheduler().runLaterAsync(this, delay));
+        return setupTask(getScheduler(plugin).runLaterAsync(plugin, this, delay));
     }
 
     @NotNull
     public synchronized UniversalTask runTimer(@NotNull Plugin plugin, long delay, long period) throws IllegalArgumentException, IllegalStateException {
         checkNotYetScheduled();
-        return setupTask(getScheduler().runTimer(plugin, this, delay, period));
-    }
-
-    @NotNull
-    public synchronized UniversalTask runTimer(long delay, long period) throws IllegalArgumentException, IllegalStateException {
-        checkNotYetScheduled();
-        return setupTask(getScheduler().runTimer(this, delay, period));
+        return setupTask(getScheduler(plugin).runTimer(plugin, this, delay, period));
     }
 
     @NotNull
     public synchronized UniversalTask runTimer(@NotNull Plugin plugin, @NotNull Location location, long delay, long period) throws IllegalArgumentException, IllegalStateException {
         checkNotYetScheduled();
-        return setupTask(getScheduler().runTimer(plugin, location, this, delay, period));
-    }
-
-    @NotNull
-    public synchronized UniversalTask runTimer(@NotNull Location location, long delay, long period) throws IllegalArgumentException, IllegalStateException {
-        checkNotYetScheduled();
-        return setupTask(getScheduler().runTimer(location, this, delay, period));
+        return setupTask(getScheduler(plugin).runTimer(plugin, location, this, delay, period));
     }
 
     @NotNull
     public synchronized UniversalTask runTimerAsync(@NotNull Plugin plugin, long delay, long period) throws IllegalArgumentException, IllegalStateException {
         checkNotYetScheduled();
-        return setupTask(getScheduler().runTimerAsync(plugin, this, delay, period));
-    }
-
-    @NotNull
-    public synchronized UniversalTask runTimerAsync(long delay, long period) throws IllegalArgumentException, IllegalStateException {
-        checkNotYetScheduled();
-        return setupTask(getScheduler().runTimerAsync(this, delay, period));
+        return setupTask(getScheduler(plugin).runTimerAsync(plugin, this, delay, period));
     }
 
     @Override
     public void run() {
-
     }
 
-    private UniversalScheduler getScheduler() {
-        return YLib.getYLib().getScheduler();
+    private UniversalScheduler getScheduler(@NotNull Plugin plugin) {
+        Objects.requireNonNull(plugin, "plugin must not be null");
+        return YLib.of(plugin).getScheduler();
     }
 
     private void checkScheduled() {

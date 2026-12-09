@@ -36,18 +36,22 @@ import java.util.function.Supplier;
 public class CoreServices implements YLibServices {
 
     @Override
-    public Logger createLogger() {
-        return new LoggerImpl();
+    public Logger createLogger(@NotNull PluginInfo pluginInfo) {
+        return new LoggerImpl(pluginInfo);
     }
 
     @Override
-    public ConfigurationManager createConfigurationManager(Plugin plugin, Logger logger) {
+    public ConfigurationManager createConfigurationManager(@NotNull Plugin plugin, @NotNull Logger logger) {
         return new ConfigurationManagerImpl(plugin, logger);
     }
 
     @Override
-    public CommandManager createCommandManager(Plugin plugin, Logger logger) {
-        return new CommandManagerImpl(plugin, logger);
+    public CommandManager createCommandManager(
+            @NotNull Plugin plugin,
+            @NotNull Logger logger,
+            @NotNull Supplier<UniversalScheduler> schedulerSupplier
+    ) {
+        return new CommandManagerImpl(plugin, logger, schedulerSupplier);
     }
 
     @Override
@@ -56,7 +60,7 @@ public class CoreServices implements YLibServices {
     }
 
     @Override
-    public Database createDatabase(@NotNull DatabaseConfig config, @Nullable Logger logger) {
+    public Database createDatabase(@NotNull Plugin plugin, @NotNull DatabaseConfig config, @Nullable Logger logger) {
         return new DatabaseImpl(config, logger);
     }
 

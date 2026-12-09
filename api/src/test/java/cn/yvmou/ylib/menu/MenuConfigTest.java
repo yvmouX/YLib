@@ -38,22 +38,22 @@ class MenuConfigTest {
     @BeforeAll
     static void setUp() {
         TestServer.install();
-        MenuLog.sink(new java.util.function.Consumer<String>() {
-            @Override
-            public void accept(String message) {
-                WARNINGS.add(message);
-            }
-        });
     }
 
     // ---------- 用例辅助 ----------
 
-    /** 只要 getDataFolder / getResource 的假插件。 */
+    /** 只要 getDataFolder / getResource 的假插件（同时自动绑定 MenuLog 警告收集）。 */
     private static org.bukkit.plugin.Plugin plugin(final File folder) {
-        return (org.bukkit.plugin.Plugin) Proxy.newProxyInstance(
+        org.bukkit.plugin.Plugin p = (org.bukkit.plugin.Plugin) Proxy.newProxyInstance(
                 MenuConfigTest.class.getClassLoader(),
                 new Class<?>[]{org.bukkit.plugin.Plugin.class},
                 (proxy, method, args) -> {
+                    if ("equals".equals(method.getName())) {
+                        return Boolean.valueOf(proxy == args[0]);
+                    }
+                    if ("hashCode".equals(method.getName())) {
+                        return Integer.valueOf(System.identityHashCode(proxy));
+                    }
                     if ("getDataFolder".equals(method.getName())) {
                         return folder;
                     }
@@ -68,6 +68,8 @@ class MenuConfigTest {
                     }
                     return defaultValue(method.getReturnType());
                 });
+        MenuLog.sink(p, WARNINGS::add);
+        return p;
     }
 
     private static Object defaultValue(Class<?> type) {
@@ -230,7 +232,7 @@ class MenuConfigTest {
     @DisplayName("缺文件：按代码默认值生成一份带 version / items 的配置")
     void generatesDefaults(@TempDir Path temp) throws Exception {
         File folder = temp.toFile();
-        Menus.shutdown();
+        Menus.shutdownAll();
         MenuDefinition definition = Menus.register(plugin(folder), new AnnotatedShop());
 
         File generated = new File(folder, "gui/shop.yml");
@@ -250,7 +252,7 @@ class MenuConfigTest {
     @DisplayName("生成的配置不带注释（说明在文档里，文件保持干净）")
     void generatedFileHasNoComments(@TempDir Path temp) throws Exception {
         File folder = temp.toFile();
-        Menus.shutdown();
+        Menus.shutdownAll();
         Menus.register(plugin(folder), new AnnotatedShop());
 
         File generated = new File(folder, "gui/shop.yml");
@@ -278,7 +280,7 @@ class MenuConfigTest {
                 + "layout:\n"
                 + "- '#########'\n"
                 + "- '####`buy`####'\n");
-        Menus.shutdown();
+        Menus.shutdownAll();
 
         MenuDefinition definition = Menus.register(plugin(folder), new AnnotatedShop());
 
@@ -295,7 +297,7 @@ class MenuConfigTest {
                 + "layout:\n"
                 + "- '#########'\n"
                 + "- '#`buy`######'\n");
-        Menus.shutdown();
+        Menus.shutdownAll();
         MenuDefinition tooNarrow = Menus.register(plugin(temp.toFile()), new AnnotatedShop());
         assertEquals(36, tooNarrow.size(), "格数不对 → 整份回退代码里的 4 行布局");
 
@@ -304,7 +306,7 @@ class MenuConfigTest {
                 + "layout:\n"
                 + "- '#########'\n"
                 + "- '####`nope`###'\n");
-        Menus.shutdown();
+        Menus.shutdownAll();
         MenuDefinition unknownSymbol = Menus.register(plugin(temp.toFile()), new AnnotatedShop());
         assertEquals(36, unknownSymbol.size());
         assertEquals(13, unknownSymbol.slotsOf("buy").get(0).index(), "回退后用的是代码布局");
@@ -315,7 +317,7 @@ class MenuConfigTest {
     void layoutIsFilledIntoOlderFiles(@TempDir Path temp) throws Exception {
         File folder = temp.toFile();
         write(folder, "gui/shop.yml", "version: 1\nitems:\n  buy_btn:\n    material: EMERALD\n");
-        Menus.shutdown();
+        Menus.shutdownAll();
 
         Menus.register(plugin(folder), new AnnotatedShop());
 
@@ -330,7 +332,7 @@ class MenuConfigTest {
     void neverOverwritesExistingFile(@TempDir Path temp) throws Exception {
         File folder = temp.toFile();
         write(folder, "gui/shop.yml", "version: 1\nitems:\n  buy_btn:\n    material: EMERALD\n");
-        Menus.shutdown();
+        Menus.shutdownAll();
 
         Menus.register(plugin(folder), new AnnotatedShop());
         YamlConfiguration yaml = load(new File(folder, "gui/shop.yml"));
@@ -348,7 +350,7 @@ class MenuConfigTest {
                 + "  buy_btn:\n"
                 + "    material: EMERALD\n"
                 + "    name: '&a自定义名字'\n");
-        Menus.shutdown();
+        Menus.shutdownAll();
         MenuDefinition definition = Menus.register(plugin(folder), new AnnotatedShop());
 
         Items merged = definition.stateByConfigKey("buy_btn").items();
@@ -366,7 +368,7 @@ class MenuConfigTest {
                 + "  buy_btn:\n"
                 + "    material: NOT_A_MATERIAL\n"
                 + "    name: '&a还是我的名字'\n");
-        Menus.shutdown();
+        Menus.shutdownAll();
         WARNINGS.clear();
         MenuDefinition definition = Menus.register(plugin(folder), new AnnotatedShop());
 
@@ -387,7 +389,7 @@ class MenuConfigTest {
     void unknownItemKeyWarns(@TempDir Path temp) throws Exception {
         File folder = temp.toFile();
         write(folder, "gui/shop.yml", "version: 1\nitems:\n  nope:\n    material: STONE\n");
-        Menus.shutdown();
+        Menus.shutdownAll();
         WARNINGS.clear();
         MenuDefinition definition = Menus.register(plugin(folder), new AnnotatedShop());
 
@@ -406,7 +408,7 @@ class MenuConfigTest {
     void missingItemUsesDefaults(@TempDir Path temp) throws Exception {
         File folder = temp.toFile();
         write(folder, "gui/shop.yml", "version: 1\nitems: {}\n");
-        Menus.shutdown();
+        Menus.shutdownAll();
         MenuDefinition definition = Menus.register(plugin(folder), new AnnotatedShop());
         assertEquals(Material.GRAY_STAINED_GLASS_PANE,
                 definition.stateByConfigKey("frame").items().material());
@@ -424,7 +426,7 @@ class MenuConfigTest {
                 + "    actions:\n"
                 + "      - type: message\n"
                 + "        text: '&7共 {price} 个'\n");
-        Menus.shutdown();
+        Menus.shutdownAll();
         WARNINGS.clear();
         MenuDefinition definition = Menus.register(plugin(folder), new AnnotatedShop());
 
@@ -440,7 +442,7 @@ class MenuConfigTest {
     void newerVersionIsRejected(@TempDir Path temp) throws Exception {
         File folder = temp.toFile();
         write(folder, "gui/shop.yml", "version: 99\nitems: {}\n");
-        Menus.shutdown();
+        Menus.shutdownAll();
         MenuConfigException failure = assertThrows(MenuConfigException.class,
                 () -> Menus.register(plugin(folder), new AnnotatedShop()));
         assertTrue(failure.getMessage().contains("version=99"), failure.getMessage());
@@ -455,7 +457,7 @@ class MenuConfigTest {
                 + "items:\n"
                 + "  buy_btn:\n"
                 + "    name: '&a老名字'\n");
-        Menus.shutdown();
+        Menus.shutdownAll();
 
         MenuDefinition definition = Menus.register(plugin(folder), new MigratingShop());
         assertEquals("&a迁移后的名字", definition.stateByConfigKey("buy_btn").items().name());
@@ -471,7 +473,7 @@ class MenuConfigTest {
     void missingMigrationMethodFails(@TempDir Path temp) throws Exception {
         File folder = temp.toFile();
         write(folder, "gui/shop.yml", "version: 0\nitems: {}\n");
-        Menus.shutdown();
+        Menus.shutdownAll();
         MenuConfigException failure = assertThrows(MenuConfigException.class,
                 () -> Menus.register(plugin(folder), new BrokenMigrationShop()));
         assertTrue(failure.getMessage().contains("noSuchMethod"), failure.getMessage());
@@ -490,7 +492,7 @@ class MenuConfigTest {
                 + "  frame:\n"
                 + "    material: GRAY_STAINED_GLASS_PANE\n"
                 + "    name: ' '\n");
-        Menus.shutdown();
+        Menus.shutdownAll();
         WARNINGS.clear();
         Menus.register(plugin(folder), new AnnotatedShop());
 
@@ -524,7 +526,7 @@ class MenuConfigTest {
                 + "    name: '&a我改过的名字'\n"
                 + "    lore:\n"
                 + "    - '&7我的说明'\n");
-        Menus.shutdown();
+        Menus.shutdownAll();
         Menus.register(plugin(folder), new AnnotatedShop());
 
         String text = new String(Files.readAllBytes(new File(folder, "gui/shop.yml").toPath()),
@@ -550,7 +552,7 @@ class MenuConfigTest {
                 + "    material: GRAY_STAINED_GLASS_PANE\n"
                 + "    name: ' '\n"
                 + "    lore: []\n");
-        Menus.shutdown();
+        Menus.shutdownAll();
         Menus.register(plugin(folder), new AnnotatedShop());
 
         YamlConfiguration yaml = load(new File(folder, "gui/shop.yml"));
@@ -564,14 +566,14 @@ class MenuConfigTest {
     @DisplayName("文件已完整：不写盘（mtime 不变）")
     void doesNotRewriteCompleteFile(@TempDir Path temp) throws Exception {
         File folder = temp.toFile();
-        Menus.shutdown();
+        Menus.shutdownAll();
         Menus.register(plugin(folder), new AnnotatedShop());
         File file = new File(folder, "gui/shop.yml");
 
         long before = file.lastModified();
         // 停一下，让「有没有写盘」在时间戳上看得出来
         Thread.sleep(20);
-        Menus.shutdown();
+        Menus.shutdownAll();
         Menus.register(plugin(folder), new AnnotatedShop());
         assertEquals(before, file.lastModified(),
                 "文件已完整时不该重写——否则每次启动 mtime 都变，服主会以为配置被动过");
@@ -582,7 +584,7 @@ class MenuConfigTest {
     void doesNotFillWhenGenerateDefaultOff(@TempDir Path temp) throws Exception {
         File folder = temp.toFile();
         write(folder, "gui/shop.yml", "version: 1\nitems: {}\n");
-        Menus.shutdown();
+        Menus.shutdownAll();
         WARNINGS.clear();
         Menus.register(plugin(folder), new NoGenerateShop());
 
@@ -602,7 +604,7 @@ class MenuConfigTest {
     @DisplayName("没有 @MenuConfig 的模板：完全不走文件，也不生成文件")
     void withoutAnnotationNoFileIsRead(@TempDir Path temp) throws Exception {
         File folder = temp.toFile();
-        Menus.shutdown();
+        Menus.shutdownAll();
         MenuDefinition definition = Menus.register(plugin(folder), plainShop());
         assertEquals(Material.GRAY_STAINED_GLASS_PANE,
                 definition.stateByConfigKey("frame").items().material());
@@ -614,7 +616,7 @@ class MenuConfigTest {
     void brokenYamlFails(@TempDir Path temp) throws Exception {
         File folder = temp.toFile();
         write(folder, "gui/shop.yml", "version: 1\nitems:\n  - this is: not a section\n   bad indent\n");
-        Menus.shutdown();
+        Menus.shutdownAll();
         assertThrows(MenuConfigException.class,
                 () -> Menus.register(plugin(folder), new AnnotatedShop()));
     }
@@ -623,7 +625,7 @@ class MenuConfigTest {
     @DisplayName("同一个模板类注册两次：返回第一次那份定义")
     void registeringTwiceReturnsSameDefinition(@TempDir Path temp) throws Exception {
         File folder = temp.toFile();
-        Menus.shutdown();
+        Menus.shutdownAll();
         org.bukkit.plugin.Plugin plugin = plugin(folder);
         MenuDefinition first = Menus.register(plugin, new AnnotatedShop());
         MenuDefinition second = Menus.register(plugin, new AnnotatedShop());
@@ -636,7 +638,7 @@ class MenuConfigTest {
     @DisplayName("reload 重读文件并换上一份新定义")
     void reloadRebuildsDefinition(@TempDir Path temp) throws Exception {
         File folder = temp.toFile();
-        Menus.shutdown();
+        Menus.shutdownAll();
         org.bukkit.plugin.Plugin plugin = plugin(folder);
 
         MenuDefinition before = Menus.register(plugin, new AnnotatedShop());
@@ -662,7 +664,7 @@ class MenuConfigTest {
     @DisplayName("reload 没写的那一项仍然回落代码默认值")
     void reloadKeepsCodeDefaults(@TempDir Path temp) throws Exception {
         File folder = temp.toFile();
-        Menus.shutdown();
+        Menus.shutdownAll();
         org.bukkit.plugin.Plugin plugin = plugin(folder);
         Menus.register(plugin, new AnnotatedShop());
 
@@ -683,7 +685,7 @@ class MenuConfigTest {
     @DisplayName("reload 没注册过的模板：返回 null，不凭空注册")
     void reloadUnknownTemplateReturnsNull(@TempDir Path temp) throws Exception {
         File folder = temp.toFile();
-        Menus.shutdown();
+        Menus.shutdownAll();
         assertNull(Menus.reload(plugin(folder), new AnnotatedShop()));
         assertNull(Menus.definitionOf(new AnnotatedShop()), "重载不该顺手注册一个菜单");
     }
@@ -692,7 +694,7 @@ class MenuConfigTest {
     @DisplayName("reloadAll 重载全部已注册的菜单，并返回数量")
     void reloadAllReloadsEverything(@TempDir Path temp) throws Exception {
         File folder = temp.toFile();
-        Menus.shutdown();
+        Menus.shutdownAll();
         org.bukkit.plugin.Plugin plugin = plugin(folder);
         Menus.register(plugin, new AnnotatedShop());
         Menus.register(plugin, plainShop());
@@ -707,7 +709,7 @@ class MenuConfigTest {
     @DisplayName("reload 遇到版本比代码新的配置：照启动期那样抛")
     void reloadSurfacesBlockingConfigErrors(@TempDir Path temp) throws Exception {
         File folder = temp.toFile();
-        Menus.shutdown();
+        Menus.shutdownAll();
         org.bukkit.plugin.Plugin plugin = plugin(folder);
         Menus.register(plugin, new AnnotatedShop());
 
@@ -720,7 +722,7 @@ class MenuConfigTest {
     @DisplayName("重载后 session 还在：菜单身份是模板类名，不随定义换掉")
     void reloadKeepsSessionIdentity(@TempDir Path temp) throws Exception {
         File folder = temp.toFile();
-        Menus.shutdown();
+        Menus.shutdownAll();
         org.bukkit.plugin.Plugin plugin = plugin(folder);
         MenuDefinition before = Menus.register(plugin, new AnnotatedShop());
         MenuDefinition after = Menus.reload(plugin, new AnnotatedShop());
@@ -756,7 +758,7 @@ class MenuConfigTest {
     @DisplayName("ofStack / 无 name 静态物品 / 动态材质：首次与二次加载均严格幂等，零补齐警告且不重写文件")
     void dynamicStackUnnamedAndDynamicMaterialAreStrictlyIdempotent(@TempDir Path temp) throws Exception {
         File folder = temp.toFile();
-        Menus.shutdown();
+        Menus.shutdownAll();
         WARNINGS.clear();
 
         MenuDefinition first = Menus.register(plugin(folder), new DynamicItemsMenu());
@@ -788,7 +790,7 @@ class MenuConfigTest {
         Thread.sleep(20);
 
         // 二次加载（模拟服务器重启）：绝不触发补齐、零警告、mtime 与内容完全不变
-        Menus.shutdown();
+        Menus.shutdownAll();
         WARNINGS.clear();
         Menus.register(plugin(folder), new DynamicItemsMenu());
         assertTrue(WARNINGS.isEmpty(), "二次加载绝不应产生补齐警告: " + WARNINGS);
@@ -823,7 +825,7 @@ class MenuConfigTest {
         long mtimeBefore = file.lastModified();
         Thread.sleep(20);
 
-        Menus.shutdown();
+        Menus.shutdownAll();
         WARNINGS.clear();
         MenuDefinition legacyDef = Menus.register(plugin(folder), new DynamicItemsMenu());
         assertTrue(WARNINGS.isEmpty(), "旧版遗留空 lore: [] 占位不应触发补齐或覆盖告警: " + WARNINGS);
@@ -851,7 +853,7 @@ class MenuConfigTest {
                 + "  dynamic_stack:\n"
                 + "    material: STONE\n"
                 + "    name: '&c强行覆盖'\n");
-        Menus.shutdown();
+        Menus.shutdownAll();
         WARNINGS.clear();
         MenuDefinition overrideDef = Menus.register(plugin(folder), new DynamicItemsMenu());
         assertTrue(overrideDef.stateByConfigKey("dynamic_stack").items().dynamicStack(),

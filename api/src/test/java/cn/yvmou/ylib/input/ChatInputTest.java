@@ -42,29 +42,29 @@ class ChatInputTest {
 
     @AfterEach
     void tearDown() {
-        ChatInput.shutdown();
+        ChatInput.shutdownAll();
     }
 
     @Test
     @DisplayName("prompt 为空：ask 拒绝，玩家不能被问一句空话")
     void blankPromptRejected() {
         assertThrows(IllegalArgumentException.class,
-                () -> ChatInput.of(player).prompt("  ").onAnswer(text -> { }).ask());
+                () -> ChatInput.of(plugin, player).prompt("  ").onAnswer(text -> { }).ask());
         assertThrows(IllegalArgumentException.class,
-                () -> ChatInput.of(player).onAnswer(text -> { }).ask());
+                () -> ChatInput.of(plugin, player).onAnswer(text -> { }).ask());
     }
 
     @Test
     @DisplayName("player 为 null：ask 拒绝")
     void nullPlayerRejected() {
         assertThrows(IllegalArgumentException.class,
-                () -> ChatInput.of(null).prompt("问题").ask());
+                () -> ChatInput.of(plugin, null).prompt("问题").ask());
     }
 
     @Test
     @DisplayName("timeout：必须为正，unit 不能为 null")
     void timeoutValidated() {
-        ChatInput.Builder builder = ChatInput.of(player);
+        ChatInput.Builder builder = ChatInput.of(plugin, player);
         assertThrows(IllegalArgumentException.class, () -> builder.timeout(0, TimeUnit.SECONDS));
         assertThrows(IllegalArgumentException.class, () -> builder.timeout(-5, TimeUnit.SECONDS));
         assertThrows(IllegalArgumentException.class, () -> builder.timeout(1, null));
@@ -74,7 +74,7 @@ class ChatInputTest {
     @DisplayName("ask：发出去的提示语已按 & 色码渲染")
     void promptRenderedBeforeSending() {
         AtomicReference<String> answer = new AtomicReference<>();
-        ChatInput.of(player)
+        ChatInput.of(plugin, player)
                 .prompt("&e任务标题")
                 .onAnswer(answer::set)
                 .ask();
