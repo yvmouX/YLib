@@ -8,7 +8,8 @@ import cn.yvmou.ylib.config.ConfigurationManager;
 import cn.yvmou.ylib.config.ConfigurationManagerImpl;
 import cn.yvmou.ylib.database.Database;
 import cn.yvmou.ylib.database.DatabaseConfig;
-import cn.yvmou.ylib.database.DatabaseImpl;
+import cn.yvmou.ylib.database.DatabasePoolSnapshot;
+import cn.yvmou.ylib.database.SharedDatabasePoolManager;
 import cn.yvmou.ylib.dialog.DialogService;
 import cn.yvmou.ylib.dialog.DialogServiceImpl;
 import cn.yvmou.ylib.event.RespawnService;
@@ -61,7 +62,23 @@ public class CoreServices implements YLibServices {
 
     @Override
     public Database createDatabase(@NotNull Plugin plugin, @NotNull DatabaseConfig config, @Nullable Logger logger) {
-        return new DatabaseImpl(config, logger);
+        return SharedDatabasePoolManager.global().createDatabase(plugin.getName(), config, logger);
+    }
+
+    @Override
+    @NotNull
+    public DatabasePoolSnapshot getDatabasePoolSnapshot() {
+        return SharedDatabasePoolManager.global().snapshot();
+    }
+
+    @Override
+    public void configureDatabasePools(int maxPoolSizePerPool, int minIdlePerPool, long idleTimeoutMs) {
+        SharedDatabasePoolManager.global().configure(maxPoolSizePerPool, minIdlePerPool, idleTimeoutMs);
+    }
+
+    @Override
+    public void shutdownSharedInfrastructure() {
+        SharedDatabasePoolManager.global().shutdownAll();
     }
 
     @Override

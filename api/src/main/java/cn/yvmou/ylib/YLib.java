@@ -5,6 +5,7 @@ import cn.yvmou.ylib.command.CommandManager;
 import cn.yvmou.ylib.config.ConfigurationManager;
 import cn.yvmou.ylib.database.Database;
 import cn.yvmou.ylib.database.DatabaseConfig;
+import cn.yvmou.ylib.database.DatabasePoolSnapshot;
 import cn.yvmou.ylib.dialog.DialogService;
 import cn.yvmou.ylib.event.RespawnService;
 import cn.yvmou.ylib.input.ChatInput;
@@ -113,6 +114,29 @@ public final class YLib {
     @NotNull
     public static YLibVersion getVersionInfo() {
         return YLibVersion.current();
+    }
+
+    /**
+     * 获取当前全服共享数据库连接池的运行态统计快照（供 {@code /ylib status} 与诊断使用）。
+     */
+    @NotNull
+    public static DatabasePoolSnapshot getDatabasePoolSnapshot() {
+        try {
+            return ServiceLocator.locate(YLibServices.class, "CoreServices").getDatabasePoolSnapshot();
+        } catch (Throwable ignored) {
+            return DatabasePoolSnapshot.EMPTY;
+        }
+    }
+
+    /**
+     * 调整全服共享 MySQL/MariaDB 连接池上限与空闲回收策略（由 {@code YLibPlugin} 在启动时应用）。
+     */
+    public static void configureDatabasePools(int maxPoolSizePerPool, int minIdlePerPool, long idleTimeoutMs) {
+        try {
+            ServiceLocator.locate(YLibServices.class, "CoreServices")
+                    .configureDatabasePools(maxPoolSizePerPool, minIdlePerPool, idleTimeoutMs);
+        } catch (Throwable ignored) {
+        }
     }
 
     /**

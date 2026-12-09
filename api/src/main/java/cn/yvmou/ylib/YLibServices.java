@@ -5,6 +5,7 @@ import cn.yvmou.ylib.command.CommandManager;
 import cn.yvmou.ylib.config.ConfigurationManager;
 import cn.yvmou.ylib.database.Database;
 import cn.yvmou.ylib.database.DatabaseConfig;
+import cn.yvmou.ylib.database.DatabasePoolSnapshot;
 import cn.yvmou.ylib.dialog.DialogService;
 import cn.yvmou.ylib.event.RespawnService;
 import cn.yvmou.ylib.logger.Logger;
@@ -113,6 +114,20 @@ public interface YLibServices {
             @Nullable Logger logger
     ) {
         throw new UnsupportedOperationException("This YLibServices provider does not implement createCrossServerBus");
+    }
+
+    /**
+     * 获取当前全服共享数据库连接池的运行态快照。
+     */
+    @NotNull
+    default DatabasePoolSnapshot getDatabasePoolSnapshot() {
+        return DatabasePoolSnapshot.EMPTY;
+    }
+
+    /**
+     * 配置全服共享 MySQL/MariaDB 连接池策略（由 {@code YLibPlugin} 读取 {@code config.yml} 调用）。
+     */
+    default void configureDatabasePools(int maxPoolSizePerPool, int minIdlePerPool, long idleTimeoutMs) {
     }
 
     /**
