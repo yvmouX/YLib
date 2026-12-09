@@ -1,5 +1,9 @@
 package cn.yvmou.ylib.dialog;
 
+import cn.yvmou.ylib.bedrock.BedrockClients;
+import cn.yvmou.ylib.client.ClientPlatform;
+import cn.yvmou.ylib.client.ClientProfile;
+import cn.yvmou.ylib.client.ClientProfileService;
 import cn.yvmou.ylib.dialog.spi.DialogBackend;
 import cn.yvmou.ylib.dialog.spi.DialogTextRenderer;
 import cn.yvmou.ylib.logger.Logger;
@@ -51,6 +55,7 @@ class DialogServiceAndRegistryTest {
     @AfterEach
     void cleanupMenus() {
         Menus.shutdownAll();
+        ClientProfileService.get().clear();
     }
 
     /** 记录全部 show / close 调用与回调执行器的伪后端。 */
@@ -182,12 +187,14 @@ class DialogServiceAndRegistryTest {
         assertFalse(unsupported.showOrFallback(javaPlayer, spec, () -> fellBack.set(true)));
         assertTrue(fellBack.get());
 
-        // 2. 基岩版玩家（UUID 高 64 位为 0）自动回退
+        // 2. 基岩版玩家（经共享 BedrockClients 判定器识别）自动回退
         FakeBackend backend = new FakeBackend();
         DialogServiceImpl service = new DialogServiceImpl(plugin, () -> scheduler, mock(Logger.class), backend, null);
         Player bedrockPlayer = mock(Player.class);
-        when(bedrockPlayer.getUniqueId()).thenReturn(new UUID(0L, 123456789L));
+        UUID bedrockUuid = new UUID(0L, 123456789L);
+        when(bedrockPlayer.getUniqueId()).thenReturn(bedrockUuid);
         when(bedrockPlayer.isOnline()).thenReturn(true);
+        BedrockClients.registerDetector("test-bedrock", p -> bedrockUuid.equals(p.getUniqueId()));
 
         assertTrue(service.isSupported());
         assertTrue(service.isSupportedFor(javaPlayer));
@@ -196,6 +203,25 @@ class DialogServiceAndRegistryTest {
         assertFalse(service.showOrFallback(bedrockPlayer, spec, () -> bedrockFallback.set(true)));
         assertTrue(bedrockFallback.get());
         assertTrue(backend.shown.isEmpty());
+
+        // 2b. 低版本 PC Java 玩家（协议号 < 771）自动回退，1.21.6+（>= 771）放行
+        Player oldJavaPlayer = mock(Player.class);
+        UUID oldJavaUuid = UUID.randomUUID();
+        when(oldJavaPlayer.getUniqueId()).thenReturn(oldJavaUuid);
+        when(oldJavaPlayer.isOnline()).thenReturn(true);
+        ClientProfileService.get().putProfile(
+                ClientProfile.builder(oldJavaUuid, ClientPlatform.PC_JAVA).protocolVersion(763).build()
+        );
+        assertFalse(service.isSupportedFor(oldJavaPlayer));
+
+        Player modernJavaPlayer = mock(Player.class);
+        UUID modernJavaUuid = UUID.randomUUID();
+        when(modernJavaPlayer.getUniqueId()).thenReturn(modernJavaUuid);
+        when(modernJavaPlayer.isOnline()).thenReturn(true);
+        ClientProfileService.get().putProfile(
+                ClientProfile.builder(modernJavaUuid, ClientPlatform.PC_JAVA).protocolVersion(ClientProfile.PROTOCOL_MC_1_21_6).build()
+        );
+        assertTrue(service.isSupportedFor(modernJavaPlayer));
 
         // 3. 离线玩家不发送
         Player offlinePlayer = mockJavaPlayer("Offline");

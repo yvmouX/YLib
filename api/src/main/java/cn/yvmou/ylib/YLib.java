@@ -1,6 +1,7 @@
 package cn.yvmou.ylib;
 
 import cn.yvmou.ylib.bossbar.BossBarService;
+import cn.yvmou.ylib.client.ClientProfileService;
 import cn.yvmou.ylib.command.CommandManager;
 import cn.yvmou.ylib.config.ConfigurationManager;
 import cn.yvmou.ylib.database.Database;
@@ -115,6 +116,14 @@ public final class YLib {
     @NotNull
     public static YLibVersion getVersionInfo() {
         return YLibVersion.current();
+    }
+
+    /**
+     * 获取全服共享的客户端画像与双端统一账号服务（{@link ClientProfileService}）。
+     */
+    @NotNull
+    public static ClientProfileService getClientProfileService() {
+        return ClientProfileService.get();
     }
 
     /**

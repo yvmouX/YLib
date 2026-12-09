@@ -1,5 +1,6 @@
 package cn.yvmou.ylib.dialog;
 
+import cn.yvmou.ylib.client.ClientProfileService;
 import cn.yvmou.ylib.dialog.spi.DialogBackend;
 import cn.yvmou.ylib.logger.Logger;
 import cn.yvmou.ylib.scheduler.UniversalScheduler;
@@ -62,7 +63,7 @@ public final class DialogServiceImpl implements DialogService {
         this.bedrockDetector = new Predicate<Player>() {
             @Override
             public boolean test(Player player) {
-                return BedrockDetector.isBedrock(player);
+                return !ClientProfileService.get().resolve(player).supportsNativeDialog();
             }
         };
         this.backendPreset = false;
@@ -85,7 +86,7 @@ public final class DialogServiceImpl implements DialogService {
         this.bedrockDetector = bedrockDetector != null ? bedrockDetector : new Predicate<Player>() {
             @Override
             public boolean test(Player player) {
-                return BedrockDetector.isBedrock(player);
+                return !ClientProfileService.get().resolve(player).supportsNativeDialog();
             }
         };
     }

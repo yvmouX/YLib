@@ -1,17 +1,32 @@
 package cn.yvmou.ylib.bedrock;
 
+import cn.yvmou.ylib.client.ClientPlatform;
+import cn.yvmou.ylib.client.ClientProfile;
+import cn.yvmou.ylib.client.ClientProfileService;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Predicate;
 
 /**
- * 统一的基岩版玩家识别入口（零编译期强依赖 Floodgate / Geyser，兼容 Shadow 重定位）：
+ * 全服共享的基岩版玩家识别入口（由共享运行时 {@code YLib.jar} 统一持有，零编译期强依赖 Floodgate / Geyser）。
+ * <p>
+ * 任意前置/认证插件调用一次 {@link #registerDetector} 或向 {@link ClientProfileService} 写入权威画像，
+ * 全服所有 YLib 业务插件立即读取到同一判定结果。
+ * </p>
  * <ol>
- *   <li>优先走外部注册的自定义判定器（如未来网易代理透传的 {@code ClientProfile} 或单元测试替身）；</li>
+ *   <li>优先读取 {@link ClientProfileService} 中的权威端类型画像（代理透传 / 认证插件注入）；</li>
+ *   <li>依次执行已注册的命名自定义判定器（{@link #registerDetector(String, Predicate)}）与默认覆写判定器；</li>
  *   <li>反射调用 {@code FloodgateApi.getInstance().isFloodgatePlayer(UUID)}；</li>
  *   <li>反射调用 {@code GeyserApi.api().isBedrockPlayer(UUID)}；</li>
  *   <li>兜底检查 Paper {@code Player#getClientBrandName()} 是否为 {@code "Geyser"}。</li>
@@ -19,7 +34,12 @@ import java.util.function.Predicate;
  */
 public final class BedrockClients {
 
-    private static volatile Predicate<Player> customDetector;
+    public static final String DEFAULT_DETECTOR_ID = "default";
+
+    private static final Object DETECTOR_LOCK = new Object();
+    private static volatile Predicate<Player> defaultOverrideDetector;
+    private static final Map<String, Predicate<Player>> NAMED_DETECTORS =
+            new LinkedHashMap<String, Predicate<Player>>();
 
     private static volatile Method floodgateGetInstance;
     private static volatile Method floodgateIsPlayer;
@@ -36,10 +56,74 @@ public final class BedrockClients {
     }
 
     /**
-     * 注册或清除自定义基岩判定器（例如代理透传端类型或单元测试桩）。传 {@code null} 恢复默认探测链。
+     * 注册或清除默认覆写基岩判定器（传 {@code null} 恢复默认探测链）。
      */
     public static void registerDetector(@Nullable Predicate<Player> detector) {
-        customDetector = detector;
+        synchronized (DETECTOR_LOCK) {
+            defaultOverrideDetector = detector;
+        }
+    }
+
+    /**
+     * 注册命名共享基岩判定器（例如 {@code "netease-proxy"}），对全服所有 YLib 插件立即生效。
+     */
+    public static void registerDetector(@NotNull String id, @NotNull Predicate<Player> detector) {
+        Objects.requireNonNull(id, "id");
+        Objects.requireNonNull(detector, "detector");
+        String norm = id.trim();
+        if (norm.isEmpty()) {
+            throw new IllegalArgumentException("Detector id must not be blank");
+        }
+        synchronized (DETECTOR_LOCK) {
+            if (DEFAULT_DETECTOR_ID.equals(norm)) {
+                defaultOverrideDetector = detector;
+            } else {
+                NAMED_DETECTORS.put(norm, detector);
+            }
+        }
+    }
+
+    /**
+     * 注销指定名称的自定义基岩判定器。
+     */
+    public static boolean unregisterDetector(@NotNull String id) {
+        if (id == null || id.trim().isEmpty()) {
+            return false;
+        }
+        String norm = id.trim();
+        synchronized (DETECTOR_LOCK) {
+            if (DEFAULT_DETECTOR_ID.equals(norm)) {
+                boolean existed = defaultOverrideDetector != null;
+                defaultOverrideDetector = null;
+                return existed;
+            }
+            return NAMED_DETECTORS.remove(norm) != null;
+        }
+    }
+
+    /**
+     * 清空全部自定义基岩判定器（停服或测试收尾用）。
+     */
+    public static void clearDetectors() {
+        synchronized (DETECTOR_LOCK) {
+            defaultOverrideDetector = null;
+            NAMED_DETECTORS.clear();
+        }
+    }
+
+    /**
+     * 获取当前已注册的自定义基岩判定器 ID 列表只读快照（供 {@code /ylib status} 展示）。
+     */
+    @NotNull
+    public static List<String> getRegisteredDetectorIds() {
+        List<String> ids = new ArrayList<String>();
+        synchronized (DETECTOR_LOCK) {
+            if (defaultOverrideDetector != null) {
+                ids.add(DEFAULT_DETECTOR_ID);
+            }
+            ids.addAll(NAMED_DETECTORS.keySet());
+        }
+        return Collections.unmodifiableList(ids);
     }
 
     /**
@@ -49,11 +133,22 @@ public final class BedrockClients {
         if (player == null) {
             return false;
         }
-        Predicate<Player> detector = customDetector;
-        if (detector != null) {
-            return detector.test(player);
+        UUID uuid = player.getUniqueId();
+        if (uuid != null) {
+            ClientProfile auth = ClientProfileService.get().getAuthoritativeProfile(uuid);
+            if (auth != null && auth.platform() != ClientPlatform.UNKNOWN) {
+                return auth.isBedrock();
+            }
         }
-        if (isBedrock(player.getUniqueId())) {
+        String matchedNamed = matchNamedDetector(player);
+        if (matchedNamed != null) {
+            return true;
+        }
+        Predicate<Player> override = defaultOverrideDetector;
+        if (override != null) {
+            return safeTest(override, player);
+        }
+        if (isBedrockByUuidApi(uuid)) {
             return true;
         }
         String brand = readClientBrand(player);
@@ -61,16 +156,111 @@ public final class BedrockClients {
     }
 
     /**
-     * 仅凭 UUID 判断是否为基岩版玩家（依次尝试 Floodgate API 与 Geyser API）。
+     * 仅凭 UUID 判断是否为基岩版玩家（优先读 {@link ClientProfileService} 权威画像，再尝试 Floodgate / Geyser API）。
      */
     public static boolean isBedrock(@Nullable UUID uuid) {
         if (uuid == null) {
             return false;
         }
-        if (checkFloodgate(uuid)) {
-            return true;
+        ClientProfile auth = ClientProfileService.get().getAuthoritativeProfile(uuid);
+        if (auth != null && auth.platform() != ClientPlatform.UNKNOWN) {
+            return auth.isBedrock();
         }
-        return checkGeyser(uuid);
+        return isBedrockByUuidApi(uuid);
+    }
+
+    /**
+     * 供 {@link ClientProfileService} 复用统一探测链并获取命中来源标签。
+     */
+    @Nullable
+    public static String detectBedrockSource(@NotNull Player player) {
+        String matchedNamed = matchNamedDetector(player);
+        if (matchedNamed != null) {
+            return "detector:" + matchedNamed;
+        }
+        Predicate<Player> override = defaultOverrideDetector;
+        if (override != null) {
+            return safeTest(override, player) ? "detector:" + DEFAULT_DETECTOR_ID : null;
+        }
+        UUID uuid = player.getUniqueId();
+        if (uuid != null) {
+            if (checkFloodgate(uuid)) {
+                return "floodgate";
+            }
+            if (checkGeyser(uuid)) {
+                return "geyser";
+            }
+        }
+        String brand = readClientBrand(player);
+        if (brand != null && "geyser".equalsIgnoreCase(brand.trim())) {
+            return "brand";
+        }
+        return null;
+    }
+
+    @Nullable
+    public static String detectBedrockSourceByUuid(@NotNull UUID uuid) {
+        if (checkFloodgate(uuid)) {
+            return "floodgate";
+        }
+        if (checkGeyser(uuid)) {
+            return "geyser";
+        }
+        return null;
+    }
+
+    @Nullable
+    public static String readClientBrand(@NotNull Player player) {
+        if (!clientBrandChecked) {
+            try {
+                clientBrandMethod = Player.class.getMethod("getClientBrandName");
+            } catch (Throwable ignored) {
+                clientBrandMethod = null;
+            }
+            clientBrandChecked = true;
+        }
+        Method method = clientBrandMethod;
+        if (method == null) {
+            return null;
+        }
+        try {
+            Object value = method.invoke(player);
+            return value instanceof String ? (String) value : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean isBedrockByUuidApi(@Nullable UUID uuid) {
+        if (uuid == null) {
+            return false;
+        }
+        return checkFloodgate(uuid) || checkGeyser(uuid);
+    }
+
+    @Nullable
+    private static String matchNamedDetector(@NotNull Player player) {
+        List<Map.Entry<String, Predicate<Player>>> snapshot;
+        synchronized (DETECTOR_LOCK) {
+            if (NAMED_DETECTORS.isEmpty()) {
+                return null;
+            }
+            snapshot = new ArrayList<Map.Entry<String, Predicate<Player>>>(NAMED_DETECTORS.entrySet());
+        }
+        for (Map.Entry<String, Predicate<Player>> entry : snapshot) {
+            if (safeTest(entry.getValue(), player)) {
+                return entry.getKey();
+            }
+        }
+        return null;
+    }
+
+    private static boolean safeTest(@NotNull Predicate<Player> predicate, @NotNull Player player) {
+        try {
+            return predicate.test(player);
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static boolean checkFloodgate(UUID uuid) {
@@ -124,28 +314,6 @@ public final class BedrockClients {
             return Boolean.TRUE.equals(result);
         } catch (Throwable ignored) {
             return false;
-        }
-    }
-
-    @Nullable
-    private static String readClientBrand(Player player) {
-        if (!clientBrandChecked) {
-            try {
-                clientBrandMethod = Player.class.getMethod("getClientBrandName");
-            } catch (Throwable ignored) {
-                clientBrandMethod = null;
-            }
-            clientBrandChecked = true;
-        }
-        Method method = clientBrandMethod;
-        if (method == null) {
-            return null;
-        }
-        try {
-            Object value = method.invoke(player);
-            return value instanceof String ? (String) value : null;
-        } catch (Throwable ignored) {
-            return null;
         }
     }
 
