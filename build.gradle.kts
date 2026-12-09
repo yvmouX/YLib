@@ -1,21 +1,87 @@
+import java.io.File
+import java.nio.charset.StandardCharsets
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+
 plugins {
     `java-library`
     `maven-publish`
     id("com.gradleup.shadow") version "9.3.0"
 }
 
+fun gitOutput(vararg args: String): String {
+    return try {
+        val proc = ProcessBuilder(listOf("git") + args.toList())
+            .directory(project.rootDir)
+            .redirectErrorStream(true)
+            .start()
+        val out = proc.inputStream.bufferedReader(StandardCharsets.UTF_8).readText().trim()
+        if (proc.waitFor() == 0 && out.isNotEmpty()) out else "unknown"
+    } catch (_: Exception) {
+        "unknown"
+    }
+}
+
+val ylibGitCommit = gitOutput("rev-parse", "HEAD")
+val ylibGitCommitShort = gitOutput("rev-parse", "--short=7", "HEAD")
+val ylibGitBranch = gitOutput("rev-parse", "--abbrev-ref", "HEAD")
+
+val generateYLibVersionProperties = tasks.register("generateYLibVersionProperties") {
+    val outputDir = layout.buildDirectory.dir("generated/ylib-version")
+    val versionStr = project.version.toString()
+    val commitStr = ylibGitCommit
+    val commitShortStr = ylibGitCommitShort
+    val branchStr = ylibGitBranch
+
+    inputs.property("ylib.version", versionStr)
+    inputs.property("ylib.commit", commitStr)
+    inputs.property("ylib.commit.short", commitShortStr)
+    inputs.property("ylib.branch", branchStr)
+    outputs.dir(outputDir)
+
+    doLast {
+        val metaInfDir = File(outputDir.get().asFile, "META-INF")
+        metaInfDir.mkdirs()
+        val buildTime = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString()
+        val content = buildString {
+            appendLine("ylib.repository=https://github.com/yvmouX/YLib")
+            appendLine("ylib.version=$versionStr")
+            appendLine("ylib.branch=$branchStr")
+            appendLine("ylib.commit=$commitStr")
+            appendLine("ylib.commit.short=$commitShortStr")
+            appendLine("ylib.build.time=$buildTime")
+            appendLine("ylib.patches=none")
+        }
+        File(metaInfDir, "ylib-version.properties").writeText(content, StandardCharsets.UTF_8)
+    }
+}
+
 tasks.shadowJar {
     // 设置输出目录
     //destinationDirectory.set(file("${project.rootDir}/example/run/plugins"))
     archiveClassifier.set("")
+    dependsOn(generateYLibVersionProperties)
+    from(generateYLibVersionProperties.map { it.outputs.files })
     // 合并各模块的 META-INF/services 文件，保证 ServiceLoader 在聚合 jar 中正常工作
     mergeServiceFiles()
     // Paper 服务端本身已经提供 Adventure；再 shade 一份会让插件的 Component
     // 与服务端的 Component 变成两个不同的类，发送消息/广播时直接 ClassCastException。
     // 文本能力依赖服务端提供的 Adventure（Spigot 端由使用方自行提供）。
     exclude("net/kyori/**")
+    manifest {
+        attributes(
+            "Implementation-Title" to "YLib",
+            "Implementation-Version" to project.version.toString(),
+            "YLib-Version" to project.version.toString(),
+            "YLib-Commit" to ylibGitCommitShort
+        )
+    }
     // 排除签名文件，避免冲突
     //exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA")
+}
+
+tasks.named("build") {
+    dependsOn(tasks.shadowJar)
 }
 
 // 根项目没有源码，其 jar 与 shadowJar 同名输出会引发发布任务的隐式依赖校验错误，直接禁用
@@ -102,6 +168,7 @@ dependencies {
     api(project(":platform:spigot"))
     api(project(":platform:paper"))
     implementation(project(":platform:dialog"))
+    implementation(project(":plugin"))
 }
 
 publishing {

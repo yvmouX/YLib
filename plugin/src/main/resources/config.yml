@@ -1,0 +1,10 @@
+# YLib 共享运行时配置
+database:
+  mysql:
+    # 每个共享 MySQL/MariaDB 指纹（host:port/db@user）的最大物理连接数上限
+    # 15+ 业务插件共享同一数据库时，总物理连接数收敛在此上限内（建议 8~15）
+    max-pool-size-per-pool: 10
+    # 每个共享连接池保留的最小热连接数
+    min-idle: 1
+    # 超出 min-idle 的空闲连接超时回收秒数（0 表示禁用空闲超时回收）
+    idle-timeout-seconds: 60

@@ -1,0 +1,21 @@
+name: YLib
+version: '${version}'
+main: cn.yvmou.ylib.plugin.YLibPlugin
+api-version: '1.16'
+load: STARTUP
+folia-supported: true
+author: yvmouX
+description: Shared runtime dependency plugin for YLib (Folia / Paper / Canvas / Spigot)
+libraries:
+  - 'org.xerial:sqlite-jdbc:3.49.1.0'
+  - 'com.mysql:mysql-connector-j:9.2.0'
+  - 'org.mariadb.jdbc:mariadb-java-client:3.5.1'
+commands:
+  ylib:
+    description: YLib shared runtime diagnostics
+    usage: /ylib status
+    permission: ylib.admin
+permissions:
+  ylib.admin:
+    description: Access YLib shared runtime diagnostic commands
+    default: op
