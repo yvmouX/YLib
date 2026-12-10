@@ -1,9 +1,12 @@
 package cn.yvmou.ylib.menu;
 
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.persistence.PersistentDataContainer;
+import org.bukkit.persistence.PersistentDataType;
 
 import java.util.Locale;
 import java.util.function.Consumer;
@@ -33,6 +36,14 @@ import java.util.function.Consumer;
  */
 public final class Items {
 
+    /**
+     * YLib 菜单静态 UI 控件标记 PDC 键（{@code ylib:ui_item}）。
+     * <p>
+     * {@link MenuView} 在渲染静态按钮与背景板时会自动写入此标记（除非调用 {@link Builder#realItem()}），
+     * 而 {@code pageItems(...)} 分页展示区默认不写入，便于外部发包类插件（如物品徽章）精准区分菜单控件与真实物品。
+     */
+    public static final NamespacedKey UI_ITEM_KEY = NamespacedKey.fromString("ylib:ui_item");
+
     /** 材质；{@link #of(ItemStack)} 与 {@link #of(java.util.function.Function)} 造出来的是 {@code null}。 */
     private final Material material;
 
@@ -59,6 +70,7 @@ public final class Items {
     private boolean glow;
     private ItemFlag[] flags;
     private Consumer<ItemMeta> metaMutator;
+    private boolean realItem;
 
     private Items(Material material, java.util.function.Function<MenuContext, Material> materialSource,
                   ItemStack stack, java.util.function.Function<MenuContext, ItemStack> stackSource,
@@ -191,6 +203,7 @@ public final class Items {
         merged.flags = top.flags != null ? top.flags : (bottom == null ? null : bottom.flags);
         merged.metaMutator = top.metaMutator != null
                 ? top.metaMutator : (bottom == null ? null : bottom.metaMutator);
+        merged.realItem = top.realItem || (bottom != null && bottom.realItem);
         return merged;
     }
 
@@ -359,6 +372,66 @@ public final class Items {
         return metaMutator;
     }
 
+    /** 是否声明为真实展示物品（渲染静态槽时跳过 {@link #UI_ITEM_KEY} 控件标记）。 */
+    public boolean isRealItem() {
+        return realItem;
+    }
+
+    /**
+     * 为菜单控件物品写入 {@link #UI_ITEM_KEY}（{@code ylib:ui_item}）PDC 标记；空气或无 Meta 物品安全跳过。
+     */
+    public static ItemStack markUiItem(ItemStack stack) {
+        if (stack == null || stack.getType() == null || stack.getType() == Material.AIR) {
+            return stack;
+        }
+        ItemMeta meta;
+        try {
+            meta = stack.getItemMeta();
+        } catch (RuntimeException unavailable) {
+            return stack;
+        }
+        if (meta == null) {
+            return stack;
+        }
+        markUiItem(meta);
+        try {
+            stack.setItemMeta(meta);
+        } catch (RuntimeException ignored) {
+            // 无真实 ItemFactory 的离线单测环境忽略
+        }
+        return stack;
+    }
+
+    /** 在已有 {@link ItemMeta} 上写入 {@link #UI_ITEM_KEY}（{@code ylib:ui_item}）PDC 标记。 */
+    public static void markUiItem(ItemMeta meta) {
+        if (meta == null || UI_ITEM_KEY == null) {
+            return;
+        }
+        PersistentDataContainer pdc = meta.getPersistentDataContainer();
+        if (pdc != null) {
+            pdc.set(UI_ITEM_KEY, PersistentDataType.BYTE, Byte.valueOf((byte) 1));
+        }
+    }
+
+    /** 判断物品是否带有 {@link #UI_ITEM_KEY}（{@code ylib:ui_item}）PDC 标记。 */
+    public static boolean isUiItem(ItemStack stack) {
+        if (stack == null || stack.getType() == null || stack.getType() == Material.AIR
+                || UI_ITEM_KEY == null || !stack.hasItemMeta()) {
+            return false;
+        }
+        ItemMeta meta;
+        try {
+            meta = stack.getItemMeta();
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+        if (meta == null) {
+            return false;
+        }
+        PersistentDataContainer pdc = meta.getPersistentDataContainer();
+        return pdc != null && pdc.has(UI_ITEM_KEY, PersistentDataType.BYTE);
+    }
+
     /**
      * 渲染成一个全新的 {@link ItemStack}。
      * <p>
@@ -446,6 +519,7 @@ public final class Items {
         private boolean glow;
         private ItemFlag[] flags;
         private Consumer<ItemMeta> metaMutator;
+        private boolean realItem;
 
         private Builder(Items items) {
             this.base = items;
@@ -520,6 +594,14 @@ public final class Items {
         }
 
         /**
+         * 声明本槽渲染的是需要保留完整物品语义的真实展示物品（跳过菜单自动写入 {@link #UI_ITEM_KEY} 标记）。
+         */
+        public Builder realItem() {
+            this.realItem = true;
+            return this;
+        }
+
+        /**
          * 合成最终物品：**本次显式设过的字段**优先，其余回落到 {@code defaults}。
          * <p>
          * 配置层的收尾一步：{@code Items.merge(代码默认值, builder.build())}。
@@ -553,6 +635,7 @@ public final class Items {
             merged.glow = glow || (base != null && base.glow);
             merged.flags = flags != null ? flags : (base == null ? null : base.flags);
             merged.metaMutator = metaMutator != null ? metaMutator : (base == null ? null : base.metaMutator);
+            merged.realItem = realItem || (base != null && base.realItem);
             return merged;
         }
 
