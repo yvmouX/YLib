@@ -63,6 +63,83 @@ class BedrockHudCodecTest {
     }
 
     @Test
+    void encodeAndDecodeMagicDefense() {
+        String encoded = BedrockHudCodec.encodeMagicDefense(BedrockHudCodec.MDEF_TIER_2, 1, 35);
+        assertEquals("PTHUD:D:2135", encoded);
+
+        BedrockHudCodec.DecodedFrame decoded = BedrockHudCodec.decodeFrame("\u00A7r" + encoded, 2, 1);
+        assertNotNull(decoded);
+        assertEquals(BedrockHudCodec.CHANNEL_MDEF, decoded.channel());
+        assertEquals("21", decoded.flags());
+        assertEquals("35", decoded.field(0));
+        assertEquals(encoded, PlainTextComponentSerializer.plainText().serialize(TextRenderer.parse(encoded)));
+    }
+
+    @Test
+    void encodeAndDecodeWeaponSkillsMainAndOffhand() {
+        String encoded = BedrockHudCodec.encodeWeaponSkills(
+                3,
+                new String[]{"ice_sword_l", "ice_sword_r_cd", "ice_sword_sf"},
+                new boolean[]{false, true, false},
+                new String[]{"", "4.2", ""},
+                true,
+                "ice_shield_sf_cd",
+                true,
+                "12"
+        );
+        BedrockHudCodec.DecodedFrame decoded = BedrockHudCodec.decodeFrame("\u00A7r" + encoded, 8, 12);
+        assertNotNull(decoded);
+        assertEquals(BedrockHudCodec.CHANNEL_SKILL, decoded.channel());
+        assertEquals("30100011", decoded.flags());
+        assertEquals("ice_sword_l", decoded.field(0));
+        assertEquals("", decoded.field(1));
+        assertEquals("ice_sword_r_cd", decoded.field(2));
+        assertEquals("4.2", decoded.field(3));
+        assertEquals("ice_sword_sf", decoded.field(4));
+        assertEquals("", decoded.field(5));
+        assertEquals("", decoded.field(6));
+        assertEquals("", decoded.field(8));
+        assertEquals("ice_shield_sf_cd", decoded.field(10));
+        assertEquals("12", decoded.field(11));
+        assertEquals(encoded, PlainTextComponentSerializer.plainText().serialize(TextRenderer.parse(encoded)));
+    }
+
+    @Test
+    void encodeAndDecodeForgeStationWithChineseAndSlots() {
+        String encoded = BedrockHudCodec.encodeForgeStation(
+                2,
+                BedrockHudCodec.stationCodeOf("equip-craft"),
+                BedrockHudCodec.stationStateCodeOf("active"),
+                BedrockHudCodec.STATION_PROGRESS_CRAFT,
+                "装备锻造台",
+                "1/3",
+                "炽焰神剑",
+                "锻造中 · 剩余 00:42",
+                "pt_t5_flame_sword",
+                new String[]{"pt_t4_flame_ore", "mc_diamond", "pt_t2_fire_essence", "none"},
+                new String[]{"火矿 4/4", "钻石 2/2", "火精 1/3", "忽略"}
+        );
+        BedrockHudCodec.DecodedFrame decoded = BedrockHudCodec.decodeFrame("\u00A7r" + encoded, 11, 17);
+        assertNotNull(decoded);
+        assertEquals(BedrockHudCodec.CHANNEL_STATION, decoded.channel());
+        assertEquals("20121111000", decoded.flags());
+        assertEquals("装备锻造台", decoded.field(0));
+        assertEquals("1/3", decoded.field(1));
+        assertEquals("炽焰神剑", decoded.field(2));
+        assertEquals("锻造中 · 剩余 00:42", decoded.field(3));
+        assertEquals("pt_t5_flame_sword", decoded.field(4));
+        assertEquals("pt_t4_flame_ore", decoded.field(5));
+        assertEquals("火矿 4/4", decoded.field(6));
+        assertEquals("mc_diamond", decoded.field(7));
+        assertEquals("钻石 2/2", decoded.field(8));
+        assertEquals("pt_t2_fire_essence", decoded.field(9));
+        assertEquals("火精 1/3", decoded.field(10));
+        assertEquals("", decoded.field(11));
+        assertEquals("", decoded.field(12));
+        assertEquals(encoded, PlainTextComponentSerializer.plainText().serialize(TextRenderer.parse(encoded)));
+    }
+
+    @Test
     void sanitizeStripsUnsafeControlAndMarkupChars() {
         String encoded = BedrockHudCodec.encodeSeason(
                 BedrockHudCodec.seasonCodeOf("冬"),

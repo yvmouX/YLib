@@ -32,6 +32,8 @@ public final class BedrockHudCodec {
     public static final char CHANNEL_SKILL = 'S';
     /** 工作台准星卡片 HUD 通道标识（{@code PTHUD:W:}）。 */
     public static final char CHANNEL_STATION = 'W';
+    /** 法术防御紫盾条 HUD 通道标识（{@code PTHUD:D:}）。 */
+    public static final char CHANNEL_MDEF = 'D';
 
     /** 避免触发 CustomNameplates {@code YELLOW} 透明 BossBar 样式覆盖。 */
     public static final BossBarColor CHANNEL_COLOR = BossBarColor.BLUE;
@@ -48,6 +50,41 @@ public final class BedrockHudCodec {
     public static final int MANA_STATE_NORMAL = 0;
     public static final int MANA_STATE_LOW = 1;
     public static final int MANA_STATE_HOT = 2;
+
+    /** 法术防御紫盾条阶数编码（1=紫晶 0~20 / 2=鎏金 20~60 / 3=星辉 60~140）。 */
+    public static final int MDEF_TIER_1 = 1;
+    public static final int MDEF_TIER_2 = 2;
+    public static final int MDEF_TIER_3 = 3;
+
+    /** 武器技能栏主手最大槽位数（与 BetterHud pt_skill_hud 1:1 对齐）。 */
+    public static final int SKILL_MAX_MAIN_SLOTS = 5;
+    public static final String SKILL_FALLBACK_ICON = "_fallback";
+
+    /** YForge 工作台准星卡片编码（0..6 对应 7 台工作台主题色与边饰）。 */
+    public static final int STATION_EQUIP_CRAFT = 0;
+    public static final int STATION_ENHANCE = 1;
+    public static final int STATION_GEM_SOCKET = 2;
+    public static final int STATION_GEM_EXTRACT = 3;
+    public static final int STATION_GEM_MERGE = 4;
+    public static final int STATION_REFORGE = 5;
+    public static final int STATION_SALVAGE = 6;
+
+    /** YForge 工作台状态语义配色编码（0..4 对应 idle / active / ready / warning / max）。 */
+    public static final int STATION_STATE_IDLE = 0;
+    public static final int STATION_STATE_ACTIVE = 1;
+    public static final int STATION_STATE_READY = 2;
+    public static final int STATION_STATE_WARNING = 3;
+    public static final int STATION_STATE_MAX = 4;
+
+    /** YForge 工作台进度条显示模式（0=隐藏 / 1=仅底槽 / 2=锻造金条 / 3=淬炼橙条）。 */
+    public static final int STATION_PROGRESS_NONE = 0;
+    public static final int STATION_PROGRESS_TRACK = 1;
+    public static final int STATION_PROGRESS_CRAFT = 2;
+    public static final int STATION_PROGRESS_ENHANCE = 3;
+
+    /** YForge 工作台物品槽总数（2×3 网格）。 */
+    public static final int STATION_MAX_SLOTS = 6;
+    public static final String STATION_GENERIC_ICON = "_generic";
 
     private static final int MAX_OFFSET = 999;
 
@@ -168,6 +205,175 @@ public final class BedrockHudCodec {
         int clamped = Math.max(MANA_STATE_NORMAL, Math.min(MANA_STATE_HOT, stateCode));
         String flags = String.valueOf(clamped) + (nonZero ? '1' : '0');
         return encodeFrame(CHANNEL_MANA, flags, manaText, regenText);
+    }
+
+    /**
+     * 编码法术防御紫盾条 HUD 帧（{@code PTHUD:D:<activeTier:1><rowTier:1><roundedValue>}）。
+     * 当前最高活跃阶的填充比例（{@code 0.0f..1.0f}）由 BossBar 原生 {@code progress} 传递，低阶由基岩端整条满格衬底。
+     */
+    @NotNull
+    public static String encodeMagicDefense(int activeTier, int rowTier, int roundedValue) {
+        int clampedTier = Math.max(MDEF_TIER_1, Math.min(MDEF_TIER_3, activeTier));
+        int clampedRow = Math.max(0, Math.min(4, rowTier));
+        int clampedVal = Math.max(0, roundedValue);
+        String flags = String.valueOf(clampedTier) + clampedRow;
+        return encodeFrame(CHANNEL_MDEF, flags, String.valueOf(clampedVal));
+    }
+
+    /**
+     * 编码主手武器技能冷却栏（1..5 槽）+ 独立副手盾牌技能槽统一帧：
+     * {@code PTHUD:S:<count:1><cd1..5:5><offVis:1><offCd:1><11*3 offsets><icon1><cd1>...<icon5><cd5><offIcon><offCd>}。
+     */
+    @NotNull
+    public static String encodeWeaponSkills(
+            int mainCount,
+            @Nullable String[] mainIcons,
+            @Nullable boolean[] mainOnCd,
+            @Nullable String[] mainCdTexts,
+            boolean offhandVisible,
+            @Nullable String offhandIcon,
+            boolean offhandOnCd,
+            @Nullable String offhandCdText
+    ) {
+        int count = Math.max(0, Math.min(SKILL_MAX_MAIN_SLOTS, mainCount));
+        StringBuilder flags = new StringBuilder(8);
+        flags.append(count);
+        String[] fields = new String[12];
+        for (int i = 0; i < SKILL_MAX_MAIN_SLOTS; i++) {
+            boolean active = i < count;
+            boolean onCd = active && mainOnCd != null && i < mainOnCd.length && mainOnCd[i];
+            flags.append(onCd ? '1' : '0');
+            if (active) {
+                String rawIcon = (mainIcons != null && i < mainIcons.length) ? mainIcons[i] : null;
+                fields[i * 2] = normalizeSkillIcon(rawIcon);
+                fields[i * 2 + 1] = onCd && mainCdTexts != null && i < mainCdTexts.length
+                        ? nonNull(mainCdTexts[i]) : "";
+            } else {
+                fields[i * 2] = "";
+                fields[i * 2 + 1] = "";
+            }
+        }
+        boolean offCd = offhandVisible && offhandOnCd;
+        flags.append(offhandVisible ? '1' : '0');
+        flags.append(offCd ? '1' : '0');
+        fields[10] = offhandVisible ? normalizeSkillIcon(offhandIcon) : "";
+        fields[11] = offCd ? nonNull(offhandCdText) : "";
+        return encodeFrame(CHANNEL_SKILL, flags.toString(), fields);
+    }
+
+    /**
+     * 将工作台配置键（{@code equip-craft} 等）映射为协议编码 {@code 0..6}。
+     */
+    public static int stationCodeOf(@Nullable String stationKey) {
+        if (stationKey == null || stationKey.isEmpty()) {
+            return STATION_EQUIP_CRAFT;
+        }
+        switch (stationKey.trim().toLowerCase()) {
+            case "enhance":
+                return STATION_ENHANCE;
+            case "gem-socket":
+            case "gem_socket":
+                return STATION_GEM_SOCKET;
+            case "gem-extract":
+            case "gem_extract":
+                return STATION_GEM_EXTRACT;
+            case "gem-merge":
+            case "gem_merge":
+                return STATION_GEM_MERGE;
+            case "reforge":
+                return STATION_REFORGE;
+            case "salvage":
+                return STATION_SALVAGE;
+            default:
+                return STATION_EQUIP_CRAFT;
+        }
+    }
+
+    /**
+     * 将工作台状态语义（{@code idle/active/ready/warning/max}）映射为协议编码 {@code 0..4}。
+     */
+    public static int stationStateCodeOf(@Nullable String stateKey) {
+        if (stateKey == null || stateKey.isEmpty()) {
+            return STATION_STATE_IDLE;
+        }
+        switch (stateKey.trim().toLowerCase()) {
+            case "active":
+                return STATION_STATE_ACTIVE;
+            case "ready":
+                return STATION_STATE_READY;
+            case "warning":
+                return STATION_STATE_WARNING;
+            case "max":
+                return STATION_STATE_MAX;
+            default:
+                return STATION_STATE_IDLE;
+        }
+    }
+
+    /**
+     * 编码 YForge 工作台准星悬浮状态卡片帧：
+     * {@code PTHUD:W:<bgTier:1><station:1><state:1><progMode:1><mainVis:1><s1..6Vis:6><16*3 offsets><17 fields>}。
+     * 锻造/淬炼进度条比例（{@code 0.0f..1.0f}）由 BossBar 原生 {@code progress} 传递。
+     */
+    @NotNull
+    public static String encodeForgeStation(
+            int bgTier,
+            int stationCode,
+            int stateCode,
+            int progressMode,
+            @Nullable String title,
+            @Nullable String badge,
+            @Nullable String mainName,
+            @Nullable String status,
+            @Nullable String mainIcon,
+            @Nullable String[] slotIcons,
+            @Nullable String[] slotTexts
+    ) {
+        int clampedBg = Math.max(0, Math.min(3, bgTier));
+        int clampedStation = Math.max(STATION_EQUIP_CRAFT, Math.min(STATION_SALVAGE, stationCode));
+        int clampedState = Math.max(STATION_STATE_IDLE, Math.min(STATION_STATE_MAX, stateCode));
+        int clampedProg = Math.max(STATION_PROGRESS_NONE, Math.min(STATION_PROGRESS_ENHANCE, progressMode));
+
+        String cleanMainIcon = normalizeOptionalStationIcon(mainIcon);
+        boolean mainVis = !cleanMainIcon.isEmpty();
+
+        StringBuilder flags = new StringBuilder(11);
+        flags.append(clampedBg)
+                .append(clampedStation)
+                .append(clampedState)
+                .append(clampedProg)
+                .append(mainVis ? '1' : '0');
+
+        String[] fields = new String[17];
+        fields[0] = nonNull(title);
+        fields[1] = nonNull(badge);
+        fields[2] = nonNull(mainName);
+        fields[3] = nonNull(status);
+        fields[4] = cleanMainIcon;
+
+        for (int i = 0; i < STATION_MAX_SLOTS; i++) {
+            String rawIcon = (slotIcons != null && i < slotIcons.length) ? slotIcons[i] : null;
+            String cleanIcon = normalizeOptionalStationIcon(rawIcon);
+            boolean vis = !cleanIcon.isEmpty();
+            flags.append(vis ? '1' : '0');
+            fields[5 + i * 2] = cleanIcon;
+            fields[6 + i * 2] = vis && slotTexts != null && i < slotTexts.length ? nonNull(slotTexts[i]) : "";
+        }
+        return encodeFrame(CHANNEL_STATION, flags.toString(), fields);
+    }
+
+    private static String normalizeSkillIcon(@Nullable String raw) {
+        String clean = sanitize(raw).trim();
+        return (clean.isEmpty() || "none".equalsIgnoreCase(clean)) ? SKILL_FALLBACK_ICON : clean;
+    }
+
+    private static String normalizeOptionalStationIcon(@Nullable String raw) {
+        String clean = sanitize(raw).trim();
+        return (clean.isEmpty() || "none".equalsIgnoreCase(clean)) ? "" : clean;
+    }
+
+    private static String nonNull(@Nullable String raw) {
+        return raw == null ? "" : raw;
     }
 
     /**
