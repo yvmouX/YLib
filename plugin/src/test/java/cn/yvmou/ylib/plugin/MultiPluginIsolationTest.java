@@ -172,28 +172,64 @@ class MultiPluginIsolationTest {
     }
 
     @Test
-    void runtimeListenerAutoCleansDisabledBusinessPluginAndDispatchesQuitBeforeClearingProfile(@TempDir Path tempDir) {
+    void runtimeListenerDefersCleanupPastOnDisableAndDispatchesQuitBeforeClearingProfile(@TempDir Path tempDir) throws Exception {
         Plugin runtimePlugin = mockPlugin("YLib", "2.0.0", new File(tempDir.toFile(), "YLib"));
         Plugin pluginA = mockPlugin("PluginA", "1.0.0", new File(tempDir.toFile(), "PluginA"));
-        Plugin pluginB = mockPlugin("PluginB", "1.0.0", new File(tempDir.toFile(), "PluginB"));
+        Plugin pluginB = mockPlugin("PluginB", "2.0.0", new File(tempDir.toFile(), "PluginB"));
+        Plugin pluginC = mockPlugin("PluginC", "3.0.0", new File(tempDir.toFile(), "PluginC"));
 
         SharedEventBridge.attachSharedPlugin(runtimePlugin);
-        YLibRuntimeListener listener = new YLibRuntimeListener(runtimePlugin);
+        TestScheduler runtimeSched = TestScheduler.manual();
+        YLibRuntimeListener listener = new YLibRuntimeListener(runtimePlugin, runtimeSched, () -> false);
 
-        YLib.init(pluginA, TestScheduler.immediate());
-        YLib.init(pluginB, TestScheduler.immediate());
-        assertEquals(2, YLib.contexts().size());
+        YLib ctxA = YLib.init(pluginA, TestScheduler.immediate());
+        YLib ctxB = YLib.init(pluginB, TestScheduler.immediate());
+        YLib ctxC = YLib.init(pluginC, TestScheduler.immediate());
+        Database dbA = ctxA.createDatabase(DatabaseConfig.sqlite(new File(tempDir.toFile(), "runtime_a.db")).build());
+        Database dbB = ctxB.createDatabase(DatabaseConfig.sqlite(new File(tempDir.toFile(), "runtime_b.db")).build());
+        dbA.open();
+        dbB.open();
+        assertEquals(3, YLib.contexts().size());
 
-        // 业务插件卸载事件自动触发 YLib.shutdown(pluginA)
+        // 1. 复现 Paper/Canvas 真实卸载顺序：先派发 PluginDisableEvent（此时 isEnabled 仍为 true），随后才执行 plugin.onDisable()
         listener.onPluginDisable(new PluginDisableEvent(pluginA));
-        assertNull(YLib.find(pluginA));
-        assertNotNull(YLib.find(pluginB));
+        assertNotNull(YLib.find(pluginA), "PluginDisableEvent 触发时绝不可提前销毁业务插件上下文");
+        assertTrue(dbA.isOpen(), "业务插件 onDisable() 执行前数据库句柄必须保持打开，避免 Database is not open");
+        Integer aliveProbe = dbA.withConnection(conn -> {
+            try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("SELECT 7")) {
+                return rs.next() ? Integer.valueOf(rs.getInt(1)) : Integer.valueOf(0);
+            }
+        });
+        assertEquals(Integer.valueOf(7), aliveProbe);
 
-        // 收到自身 YLib 卸载事件时由 YLibPlugin#onDisable 接管，监听器不提前误删
+        // 模拟插件进入 onDisable()（isEnabled 变为 false），且遗漏手动调用 YLib.shutdown(pluginA)
+        when(pluginA.isEnabled()).thenReturn(false);
+        runtimeSched.tick(1L);
+        assertNull(YLib.find(pluginA), "延迟 1 tick 兜底应自动回收已卸载且未手动 shutdown 的插件上下文");
+        assertFalse(dbA.isOpen(), "延迟 1 tick 兜底应释放已卸载插件的数据库连接租约");
+        assertNotNull(YLib.find(pluginB));
+        assertTrue(dbB.isOpen());
+
+        // 2. 若插件在延迟兜底触发前已重新启用（isEnabled 仍为 true），绝不误伤活跃上下文
+        listener.onPluginDisable(new PluginDisableEvent(pluginC));
+        runtimeSched.tick(1L);
+        assertNotNull(YLib.find(pluginC), "重新启用或仍处于启用态的插件不可被延迟兜底误杀");
+
+        // 3. 停服阶段（serverStopping=true）不提前清理也不调度延迟任务，保障业务插件 onDisable() 正常落盘
+        TestScheduler stoppingSched = TestScheduler.manual();
+        YLibRuntimeListener stoppingListener = new YLibRuntimeListener(runtimePlugin, stoppingSched, () -> true);
+        stoppingListener.onPluginDisable(new PluginDisableEvent(pluginB));
+        assertNotNull(YLib.find(pluginB));
+        assertTrue(dbB.isOpen());
+        when(pluginB.isEnabled()).thenReturn(false);
+        stoppingSched.tick(5L);
+        assertNotNull(YLib.find(pluginB), "停服阶段由插件自身 onDisable() 与随后的 YLibPlugin#onDisable 回收，不应由延迟任务干预");
+
+        // 4. 收到自身 YLib 卸载事件时由 YLibPlugin#onDisable 接管，监听器不提前误删
         listener.onPluginDisable(new PluginDisableEvent(runtimePlugin));
         assertNotNull(YLib.find(pluginB));
 
-        // PlayerQuitEvent 先派发 SharedEventBridge 钩子（仍可读取画像），再回收 ClientProfileService
+        // 5. PlayerQuitEvent 先派发 SharedEventBridge 钩子（仍可读取画像），再回收 ClientProfileService
         Player pePlayer = mockPlayer("PE_Tester");
         UUID sessionUuid = pePlayer.getUniqueId();
         UUID unifiedUuid = UUID.randomUUID();

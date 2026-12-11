@@ -7,6 +7,7 @@ import cn.yvmou.ylib.client.ClientProfileService;
 import cn.yvmou.ylib.input.internal.InputRegistry;
 import cn.yvmou.ylib.menu.internal.MenuRegistry;
 import cn.yvmou.ylib.runtime.SharedEventBridge;
+import cn.yvmou.ylib.scheduler.UniversalScheduler;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.event.HandlerList;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -22,6 +23,7 @@ import org.bukkit.plugin.java.JavaPlugin;
  */
 public final class YLibPlugin extends JavaPlugin {
 
+    private UniversalScheduler runtimeScheduler;
     private YLibRuntimeListener runtimeListener;
 
     @Override
@@ -37,7 +39,8 @@ public final class YLibPlugin extends JavaPlugin {
         MenuRegistry.attachSharedListener(this);
         InputRegistry.attachSharedListener(this);
 
-        this.runtimeListener = new YLibRuntimeListener(this);
+        this.runtimeScheduler = YLib.createScheduler(this);
+        this.runtimeListener = new YLibRuntimeListener(this, this.runtimeScheduler);
         getServer().getPluginManager().registerEvents(this.runtimeListener, this);
 
         PluginCommand ylibCmd = getCommand("ylib");
@@ -63,6 +66,13 @@ public final class YLibPlugin extends JavaPlugin {
             } catch (Throwable ignored) {
             }
             this.runtimeListener = null;
+        }
+        if (this.runtimeScheduler != null) {
+            try {
+                this.runtimeScheduler.cancelAllTasks(this);
+            } catch (Throwable ignored) {
+            }
+            this.runtimeScheduler = null;
         }
         YLib.shutdownAll();
         MenuRegistry.detachSharedListener();

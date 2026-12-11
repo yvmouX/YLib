@@ -162,6 +162,16 @@ public final class YLib {
     }
 
     /**
+     * 为指定插件创建适配当前服务端核心（Canvas / Folia / Paper / Spigot）的统一调度器，
+     * 不会将该插件注册到业务插件上下文表 {@link #contexts()} 中。
+     */
+    @NotNull
+    public static UniversalScheduler createScheduler(@NotNull Plugin plugin) throws YLibException {
+        Objects.requireNonNull(plugin, "plugin must not be null");
+        return resolveScheduler(plugin, ServerType.detectServerType());
+    }
+
+    /**
      * 释放指定插件的独立 YLib 上下文及其托管资源（模块、命令、BossBar、Dialog、重生监听、动态权限、
      * 菜单、聊天输入、跨服总线租约、数据库连接租约与剩余调度任务），绝不影响其他已挂载插件。
      */
@@ -312,72 +322,74 @@ public final class YLib {
             if (universalScheduler != null) {
                 return universalScheduler;
             }
-            ServerType effectiveType = serverType == ServerType.UNKNOWN ? ServerType.SPIGOT : serverType;
-            String implSimpleName;
-            switch (effectiveType) {
-                case CANVAS:
-                    implSimpleName = "CanvasSchedulerProvider";
-                    break;
-                case FOLIA:
-                    implSimpleName = "FoliaSchedulerProvider";
-                    break;
-                case PAPER:
-                    implSimpleName = "PaperSchedulerProvider";
-                    break;
-                case SPIGOT:
-                    implSimpleName = "SpigotSchedulerProvider";
-                    break;
-                default:
-                    implSimpleName = null;
-            }
+            universalScheduler = resolveScheduler(plugin, serverType);
+            return universalScheduler;
+        }
+    }
 
-            Throwable failure = null;
+    @NotNull
+    private static UniversalScheduler resolveScheduler(@NotNull Plugin plugin, @NotNull ServerType serverType) throws YLibException {
+        ServerType effectiveType = serverType == ServerType.UNKNOWN ? ServerType.SPIGOT : serverType;
+        String implSimpleName;
+        switch (effectiveType) {
+            case CANVAS:
+                implSimpleName = "CanvasSchedulerProvider";
+                break;
+            case FOLIA:
+                implSimpleName = "FoliaSchedulerProvider";
+                break;
+            case PAPER:
+                implSimpleName = "PaperSchedulerProvider";
+                break;
+            case SPIGOT:
+                implSimpleName = "SpigotSchedulerProvider";
+                break;
+            default:
+                implSimpleName = null;
+        }
 
-            // 1) 标准 ServiceLoader 查找
-            try {
-                ServiceLoader<UniversalSchedulerProvider> loader = ServiceLoader.load(
-                        UniversalSchedulerProvider.class, UniversalSchedulerProvider.class.getClassLoader());
-                Iterator<UniversalSchedulerProvider> it = loader.iterator();
-                while (it.hasNext()) {
-                    try {
-                        UniversalSchedulerProvider provider = it.next();
-                        if (provider.getServerType() == effectiveType) {
-                            universalScheduler = provider.create(plugin);
-                            break;
-                        }
-                    } catch (ServiceConfigurationError error) {
-                        if (failure == null) failure = error;
+        Throwable failure = null;
+
+        // 1) 标准 ServiceLoader 查找
+        try {
+            ServiceLoader<UniversalSchedulerProvider> loader = ServiceLoader.load(
+                    UniversalSchedulerProvider.class, UniversalSchedulerProvider.class.getClassLoader());
+            Iterator<UniversalSchedulerProvider> it = loader.iterator();
+            while (it.hasNext()) {
+                try {
+                    UniversalSchedulerProvider provider = it.next();
+                    if (provider.getServerType() == effectiveType) {
+                        return provider.create(plugin);
                     }
+                } catch (ServiceConfigurationError error) {
+                    if (failure == null) failure = error;
+                }
+            }
+        } catch (Throwable throwable) {
+            if (failure == null) failure = throwable;
+        }
+
+        // 2) 同包反射回退
+        if (implSimpleName != null) {
+            try {
+                Package pkg = UniversalSchedulerProvider.class.getPackage();
+                if (pkg != null) {
+                    Class<?> impl = Class.forName(
+                            pkg.getName() + "." + implSimpleName,
+                            true,
+                            UniversalSchedulerProvider.class.getClassLoader()
+                    );
+                    UniversalSchedulerProvider provider =
+                            (UniversalSchedulerProvider) impl.getDeclaredConstructor().newInstance();
+                    return provider.create(plugin);
                 }
             } catch (Throwable throwable) {
                 if (failure == null) failure = throwable;
             }
-
-            // 2) 同包反射回退
-            if (universalScheduler == null && implSimpleName != null) {
-                try {
-                    Package pkg = UniversalSchedulerProvider.class.getPackage();
-                    if (pkg != null) {
-                        Class<?> impl = Class.forName(
-                                pkg.getName() + "." + implSimpleName,
-                                true,
-                                UniversalSchedulerProvider.class.getClassLoader()
-                        );
-                        UniversalSchedulerProvider provider =
-                                (UniversalSchedulerProvider) impl.getDeclaredConstructor().newInstance();
-                        universalScheduler = provider.create(plugin);
-                    }
-                } catch (Throwable throwable) {
-                    if (failure == null) failure = throwable;
-                }
-            }
-
-            if (universalScheduler == null) {
-                throw new YLibException("Scheduler implementation not found for server type: " + serverType
-                        + ". Please ensure the platform-specific module is included. Cause: " + failure, failure);
-            }
-            return universalScheduler;
         }
+
+        throw new YLibException("Scheduler implementation not found for server type: " + serverType
+                + ". Please ensure the platform-specific module is included. Cause: " + failure, failure);
     }
 
     @NotNull
