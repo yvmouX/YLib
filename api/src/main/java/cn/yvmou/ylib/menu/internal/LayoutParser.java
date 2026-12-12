@@ -1,6 +1,7 @@
 package cn.yvmou.ylib.menu.internal;
 
 import cn.yvmou.ylib.menu.MenuConfigException;
+import cn.yvmou.ylib.menu.MenuContainerType;
 import cn.yvmou.ylib.menu.Slot;
 
 import java.util.ArrayList;
@@ -105,7 +106,131 @@ public final class LayoutParser {
             throw new MenuConfigException("菜单行数 " + layout.length + " 超出 1.." + MAX_ROWS
                     + "（箱子界面最多 " + (MAX_ROWS * columns) + " 格）");
         }
+        return parseInternal(layout, columns);
+    }
 
+    /**
+     * 按容器类型解析布局表（支持非箱子容器如 {@code HOPPER} 5×1、{@code DISPENSER} 3×3 等）。
+     */
+    public static Result parse(String[] layout, MenuContainerType containerType) {
+        MenuContainerType type = containerType == null ? MenuContainerType.CHEST : containerType;
+        if (type.isChest()) {
+            return parse(layout, type.columns());
+        }
+        if (layout == null || layout.length == 0) {
+            throw new MenuConfigException("布局表是空的：容器 " + type.name() + " 至少需要 " + type.minRows() + " 行");
+        }
+        if (layout.length < type.minRows() || layout.length > type.maxRows()) {
+            throw new MenuConfigException("容器 " + type.name() + " 行数为 " + layout.length
+                    + "，期望 " + type.minRows()
+                    + (type.minRows() == type.maxRows() ? "" : ".." + type.maxRows()) + " 行");
+        }
+        return parseInternal(layout, type.columns());
+    }
+
+    /**
+     * 构造全空槽位布局（用于仅靠直接 {@code slot}/{@code slots} 定位、未写 ASCII 图的容器）。
+     */
+    public static Result empty(int rows, int columns) {
+        if (rows < 1 || columns < 1) {
+            throw new MenuConfigException("空布局的行列数必须 ≥ 1，收到 " + rows + "x" + columns);
+        }
+        return new Result(new LinkedHashMap<String, List<Slot>>(), new String[rows * columns], columns);
+    }
+
+    /**
+     * 在既有布局解析结果上叠加直接槽位映射（{@code symbol -> 槽位下标列表}）。
+     * <p>
+     * 同一槽位若此前被其它符号占据，会自动从旧符号移除并改归新符号；越界槽位会抛 {@link MenuConfigException}。
+     */
+    public static Result withDirectSlots(Result base, Map<String, List<Integer>> directSlots) {
+        if (base == null) {
+            throw new MenuConfigException("基础布局结果不能为 null");
+        }
+        if (directSlots == null || directSlots.isEmpty()) {
+            return base;
+        }
+        int columns = base.columns;
+        int size = base.slotSymbols.length;
+        String[] slotSymbols = base.slotSymbols.clone();
+        Map<String, List<Slot>> bySymbol = new LinkedHashMap<String, List<Slot>>();
+        for (Map.Entry<String, List<Slot>> entry : base.slotsBySymbol.entrySet()) {
+            bySymbol.put(entry.getKey(), new ArrayList<Slot>(entry.getValue()));
+        }
+
+        for (Map.Entry<String, List<Integer>> entry : directSlots.entrySet()) {
+            String symbol = entry.getKey();
+            List<Integer> indices = entry.getValue();
+            if (symbol == null || symbol.isEmpty() || indices == null || indices.isEmpty()) {
+                continue;
+            }
+            for (Integer boxed : indices) {
+                if (boxed == null) {
+                    continue;
+                }
+                int index = boxed.intValue();
+                if (index < 0 || index >= size) {
+                    throw new MenuConfigException("符号 '" + symbol + "' 的直接槽位 " + index
+                            + " 越界（容器共 " + size + " 格，合法范围 0.." + (size - 1) + "）");
+                }
+                String previous = slotSymbols[index];
+                if (previous != null && !previous.equals(symbol)) {
+                    List<Slot> prevList = bySymbol.get(previous);
+                    if (prevList != null) {
+                        for (int i = prevList.size() - 1; i >= 0; i--) {
+                            if (prevList.get(i).index() == index) {
+                                prevList.remove(i);
+                            }
+                        }
+                        if (prevList.isEmpty()) {
+                            bySymbol.remove(previous);
+                        }
+                    }
+                }
+                slotSymbols[index] = symbol;
+                List<Slot> targetList = bySymbol.get(symbol);
+                if (targetList == null) {
+                    targetList = new ArrayList<Slot>();
+                    bySymbol.put(symbol, targetList);
+                }
+                boolean exists = false;
+                for (Slot existing : targetList) {
+                    if (existing.index() == index) {
+                        exists = true;
+                        break;
+                    }
+                }
+                if (!exists) {
+                    targetList.add(new Slot(index, index / columns, index % columns));
+                }
+            }
+        }
+        return new Result(bySymbol, slotSymbols, columns);
+    }
+
+    /**
+     * 移除布局中的指定符号，将其占据的槽位还原为空槽（供纯 YAML 未定义 {@code '.'} 空位占位符使用）。
+     */
+    public static Result withoutSymbol(Result base, String symbol) {
+        if (base == null || symbol == null || !base.slotsBySymbol.containsKey(symbol)) {
+            return base;
+        }
+        String[] slotSymbols = base.slotSymbols.clone();
+        for (int i = 0; i < slotSymbols.length; i++) {
+            if (symbol.equals(slotSymbols[i])) {
+                slotSymbols[i] = null;
+            }
+        }
+        Map<String, List<Slot>> bySymbol = new LinkedHashMap<String, List<Slot>>();
+        for (Map.Entry<String, List<Slot>> entry : base.slotsBySymbol.entrySet()) {
+            if (!symbol.equals(entry.getKey())) {
+                bySymbol.put(entry.getKey(), new ArrayList<Slot>(entry.getValue()));
+            }
+        }
+        return new Result(bySymbol, slotSymbols, base.columns);
+    }
+
+    private static Result parseInternal(String[] layout, int columns) {
         Map<String, List<Slot>> bySymbol = new LinkedHashMap<String, List<Slot>>();
         String[] slotSymbols = new String[layout.length * columns];
 
@@ -129,6 +254,10 @@ public final class LayoutParser {
                         if (pending.length() == 0) {
                             throw new MenuConfigException("第" + (row + 1) + "行第" + (symbolStartCol + 1)
                                     + "列：空的反引号对");
+                        }
+                        if (col >= columns) {
+                            throw new MenuConfigException("第" + (row + 1) + "行共 " + (col + 1)
+                                    + " 列，期望 " + columns + " 列（超出的那一格没有位置）");
                         }
                         place(bySymbol, slotSymbols, pending.toString(), row, col, columns);
                         col++;

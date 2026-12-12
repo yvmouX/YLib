@@ -1,0 +1,383 @@
+# ==============================================================================
+# YLib Menu v2 —— 完整 YAML 菜单规范示例（TrMenu 级纯 YAML + 混合模式参考）
+# ==============================================================================
+# 加载方式：
+#   - 单文件加载：Menus.loadYaml(plugin, new File(plugin.getDataFolder(), "menus/shop_hub.yml"));
+#   - 目录扫描：Menus.loadDirectory(plugin, new File(plugin.getDataFolder(), "menus"));
+#   - 内存加载：Menus.loadYaml(plugin, "shop_hub", yamlConfig);
+#   - 带参打开：Menus.open("shop_hub", player, Map.of("tab", "featured", "discount", "10"));
+#   - 热重载：  Menus.reload(plugin, "shop_hub");  或  Menus.reloadAll(plugin);
+#
+# 注意：本文件本身就是一份合法的纯 YAML 菜单，可直接被 YamlConfiguration / Menus.loadYaml 加载。
+#       文件末尾附带「@MenuConfig 混合模式」覆盖写法注释示例。
+# ==============================================================================
+
+# 菜单全局唯一 ID（省略时自动采用相对路径去扩展名，例如 "menus/shop_hub.yml" -> "shop_hub"）
+id: shop_hub
+
+# 容器类型（默认 CHEST）：
+# 支持 CHEST(9x1..6)、HOPPER(5x1)、DISPENSER/DROPPER/WORKBENCH(3x3)、FURNACE/BLAST_FURNACE/SMOKER/
+# ANVIL/CARTOGRAPHY/GRINDSTONE/SMITHING/MERCHANT(3x1)、BREWING(5x1)、LOOM(4x1)、STONECUTTER/ENCHANTING(2x1)、
+# BEACON(1x1)、SHULKER_BOX/BARREL/ENDER_CHEST(9x3)
+type: CHEST
+
+# 标题：支持单字符串或帧动画列表（自动支持 MiniMessage、& / § 色码、&#RRGGBB、内置变量与 PAPI）
+title:
+  - '<gradient:#F59E0B:#FDE68A><bold>星辉商行</bold></gradient> <gray>[{arg.tab}] ({layout}/{layouts})'
+  - '<gradient:#FDE68A:#F59E0B><bold>星辉商行</bold></gradient> <gray>[{arg.tab}] ({layout}/{layouts})'
+
+# 标题轮播 / 动态刷新周期（tick，20 tick = 1 秒；0 表示不定时刷新；多帧标题未设时默认 20）
+title-update: 40
+
+# 基岩版（Geyser / Floodgate）自动回退标题：基岩玩家自动跳过位图底板并显示此纯文本标题
+bedrock-title: '&6星辉商行 &7[{arg.tab}] ({layout}/{layouts})'
+
+# 位图底板（仅 Java 端生效，交由宿主注册的 MenuTitleDecorator SPI 拼接 CraftEngine / ItemsAdder 字体图）
+background:
+  image: 'pt:gui/shop_hub'
+  shift: -8
+  back-shift: -168
+  # 当顶层未设置 bedrock-title 时也可在此提供基岩回退标题
+  bedrock-fallback: '&6星辉商行'
+
+# 默认传参：调用 Menus.open("shop_hub", player, callArgs) 时与调用参数合并（调用参数优先）
+# 占位符写法：{arg.tab} 与裸 {tab}（裸写法不会覆盖内置 {player}/{page}/{pages}/{layout}/{layouts}）
+args:
+  tab: 'featured'
+  discount: '0'
+
+# 菜单运行选项
+options:
+  # 交互策略：READ_ONLY（默认全拦防盗刷）/ ALLOW_TAKE（仅允许拿取）/ ALLOW_MOVE（自由整理）
+  interaction: READ_ONLY
+  # 全菜单符号默认定时刷新周期（tick）；单个符号可通过自身的 update 覆盖
+  update: 0
+  # 是否将 refresh() 推迟到玩家实体线程下一 tick 执行（ALLOW_MOVE 下禁止开启）
+  delayed-refresh: false
+  # 玩家离线后保留 MenuSession（页码、布局下标、meta）的秒数
+  session-ttl: 1800
+  # 未被任何符号占用（或条件隐藏）槽位的兜底填充物品（可简写为材质字符串，如 GRAY_STAINED_GLASS_PANE）
+  filler:
+    material: GRAY_STAINED_GLASS_PANE
+    name: ' '
+    hide-tooltip: true
+
+# 多布局页（layouts 为二维行列表；单布局也可直接用顶层 layout: [ ... ]）
+# - 规则：单字符直接写，多字符符号用反引号 `name` 包裹，空格仅排版不占格，未定义的 '.' 自动视为空位/填充
+# - 同尺寸布局切换：原地重绘零闪屏；异尺寸布局切换（如第 0 页 3 行 -> 第 1 页 5 行）：无损重建容器、
+#   保留 session 与 args，并自动抑制切换瞬间的伪 onClose / onOpen 事件
+layouts:
+  # 布局页 0（3 行 = 27 格：简洁精选视图；槽 0、8 留 '.' 给下方 direct slots 的 corner_badge）
+  - - '.###`head`###.'
+    - '# `vip` . `anim` . `buy` . `info` #'
+    - '## `prev` . `switch` . `close` ##'
+
+  # 布局页 1（5 行 = 45 格：扩展详情视图，演示异尺寸无损切换）
+  - - '.###`head`###.'
+    - '#.......#'
+    - '# . `vip` . `buy` . `anim` . #'
+    - '#.......#'
+    - '## `prev` . `switch` . `close` ##'
+
+# 生命周期事件
+events:
+  # 打开前准入校验（不通过直接执行 deny 并拒绝打开容器；通过后在打开时执行 actions）
+  open:
+    condition:
+      all:
+        - 'perm:shop.open'
+        - '!perm:shop.banned'
+        - 'level:>=1'
+    deny:
+      - 'message: <red>你暂未满足打开星辉商行的条件（需要权限 shop.open 且等级 ≥ 1）。'
+      - 'sound: entity.villager.no 0.8 1.0'
+    actions:
+      - 'sound: block.chest.open 0.6 1.2'
+      - 'actionbar: <yellow>欢迎光临星辉商行，{player}！当前折扣：{arg.discount}%'
+
+  # 关闭事件（单次打开严格去重，不会因客户端双包或异尺寸切布局误触发）
+  close:
+    - 'sound: block.chest.close 0.5 1.0'
+
+  # 点到空槽或未绑定动作的装饰槽时触发
+  catch:
+    - 'sound: ui.button.click 0.3 0.7'
+
+  # 分页页码变化时触发
+  page_change:
+    - 'actionbar: <gray>已切换到第 <white>{page}/{pages}</white> 页'
+
+# 图标与行为定义（顶层键 icons 与 items 均支持，二者等价并自动合并）
+icons:
+  # 1. 基础边框符号（富属性示例）
+  '#':
+    material: BLACK_STAINED_GLASS_PANE
+    name: ' '
+    hide-tooltip: true
+    flags: ALL
+
+  # 2. 原生玩家头颅 + PAPI 外部占位符 + 定时刷新
+  head:
+    material: 'head:{player}'
+    name: '<gold>{player} 的个人名片'
+    lore:
+      - '<gray>当前视图：<white>{layout}/{layouts}'
+      - '<gray>累计点击：<yellow>{meta.clicks}'
+      - '<gray>所在世界：<aqua>%player_world%'
+      - ''
+      - '<green>左键：刷新此槽'
+      - '<yellow>右键：记录点击 +1'
+    update: 40
+    actions:
+      left:
+        - type: refresh
+          symbol: head
+        - 'actionbar: <green>已局部刷新个人名片'
+      right:
+        - 'inc_meta: clicks 1'
+        - type: refresh
+          symbol: head
+        - 'sound: ui.button.click 0.7 1.3'
+
+  # 3. 多态条件图标（icons 列表自顶向下匹配首个满足条件的条目，每个状态可拥有独立外观与 actions）
+  vip:
+    icons:
+      - id: vip_claimed
+        condition:
+          all:
+            - 'perm:shop.vip'
+            - 'meta:vip_claimed == true'
+        material: LIME_DYE
+        name: '<green>今日 VIP 礼盒（已领取）'
+        lore:
+          - '<gray>你今天已经领取过礼盒了'
+        glow: true
+        actions:
+          - 'message: <gray>明日再来领取吧！'
+
+      - id: vip_ready
+        condition:
+          all:
+            - 'perm:shop.vip'
+            - any:
+                - 'world:world, spawn'
+                - 'gamemode:SURVIVAL'
+        # 支持已注册 MenuItemProvider 前缀（如 ce: CraftEngine / ia: ItemsAdder / mm: MythicMobs）
+        material: 'ce:pt:vip_gift_box'
+        name: '<gradient:#F59E0B:#FDE68A>领取今日 VIP 礼盒</gradient>'
+        lore:
+          - '<gray>点击即可获得钻石与金币奖励'
+          - '<yellow>支持延迟演出与连招动作'
+        glow: true
+        # 分键位路由优先级：number_1..9 > number_key / ctrl_drop > shift_* > 精确键 > all
+        actions:
+          left:
+            - 'set_meta: vip_claimed=true'
+            - 'give_item: DIAMOND 3'
+            - 'give_money: 500'
+            - 'title: <gold>领取成功 | <gray>获得 3 颗钻石与 500 金币'
+            - 'sound: entity.player.levelup 0.8 1.2'
+            # 游标式延迟：在玩家实体线程等待 20 tick，默认 require_open: true（关闭或重开跨代自动取消）
+            - type: delay
+              ticks: 20
+              require_open: true
+            - type: refresh
+              symbol: vip
+          shift_left:
+            - 'message: <yellow>Shift+左键预览：礼盒包含 3x 钻石 + 500 金币'
+          number_1:
+            - 'message: <aqua>你按下了快捷键 1 查看 VIP 权益'
+          all:
+            - 'message: <gray>请使用左键领取 VIP 礼盒'
+
+      - id: vip_locked
+        # 省略 condition 表示兜底态（始终匹配）
+        material: BARRIER
+        name: '<red>VIP 专属礼盒（未解锁）'
+        lore:
+          - '<gray>需要权限：<white>shop.vip'
+        actions:
+          - 'message: <red>你尚未开通 VIP 权限。'
+          - 'sound: entity.villager.no 0.8 0.9'
+
+  # 4. 帧动画图标（支持显式 frames、标量列表轮播、lore-frames 三种写法）
+  anim:
+    update: 15
+    material:
+      - AMETHYST_SHARD
+      - DIAMOND
+      - EMERALD
+    name:
+      - '<light_purple>✦ 幸运抽奖 ✦'
+      - '<aqua>✦ 幸运抽奖 ✦'
+      - '<green>✦ 幸运抽奖 ✦'
+    lore-frames:
+      - - '<gray>消耗 <yellow>100 金币</yellow> 抽一次'
+        - '<gold>▶ 点击立即开抽'
+      - - '<gray>消耗 <yellow>100 金币</yellow> 抽一次'
+        - '<yellow>▷ 点击立即开抽'
+    actions:
+      - type: if
+        condition: 'money:>=100'
+        then:
+          - 'take_money: 100'
+          - 'message: <yellow>抽奖转盘启动中...'
+          - 'delay: 20'
+          - type: random
+            choices:
+              - weight: 10
+                actions:
+                  - 'give_item: DIAMOND 5'
+                  - 'message: <gold>★ 大奖！获得 5 颗钻石！'
+              - weight: 30
+                actions:
+                  - 'give_money: gems:20'
+                  - 'message: <aqua>获得 20 宝石！'
+              - weight: 60
+                actions:
+                  - type: chance
+                    chance: '50%'
+                    then:
+                      - 'give_item: GOLD_INGOT 2'
+                      - 'message: <green>获得 2 个金锭！'
+                    else:
+                      - 'message: <gray>差一点就中奖了，再接再厉！'
+        deny:
+          - 'message: <red>金币不足 100，无法抽奖！'
+          - 'sound: entity.villager.no 0.8 1.0'
+          - 'break'
+      - 'sound: entity.experience_orb.pickup 0.7 1.3'
+
+  # 5. 物品交易按钮（演示全属性：item-model、color、enchantments、pdc、real-item、has_item/take_item）
+  buy:
+    material: LEATHER_CHESTPLATE
+    name: '<#FF8040>赤焰护甲兑换'
+    lore:
+      - '<gray>需要：<white>2 个绿宝石 + 50 宝石币'
+      - '<gray>当前模式：<yellow>{arg.tab}'
+    amount: 1
+    custom-model-data: 1008
+    item-model: 'pt:gui/flame_chest'
+    color: '#FF5522'
+    unbreakable: true
+    damage: 0
+    flags:
+      - HIDE_ATTRIBUTES
+      - HIDE_DYE
+    enchantments:
+      - 'unbreaking:3'
+      - 'minecraft:protection 4'
+    pdc:
+      pt:offer_id: 'flame_chest_{arg.tab}'
+    # 标记为真实展示物品（跳过 ylib:ui_item PDC 标记，允许发包徽章插件渲染品质角标）
+    real-item: true
+    actions:
+      - type: if
+        condition:
+          all:
+            - 'item:EMERALD 2'
+            - 'money:gems:>=50'
+        then:
+          - 'take_item: EMERALD 2'
+          - 'take_money: gems:50'
+          - type: give_item
+            drop_overflow: true
+            item:
+              material: LEATHER_CHESTPLATE
+              name: '<#FF8040>赤焰护甲'
+              color: '#FF5522'
+              unbreakable: true
+              enchantments:
+                protection: 4
+          - 'message: <green>兑换成功！'
+        else:
+          - 'message: <red>材料或宝石币不足！'
+
+  # 6. 条件与命令动作演示（注意：console_command 为控制台提权执行，仅限管理员维护配置）
+  info:
+    material: BOOK
+    name: '<aqua>跳转子菜单 / 命令示例'
+    lore:
+      - '<gray>左键：带参打开子菜单'
+      - '<gray>右键：执行玩家命令 /spawn'
+      - '<gray>仅 Java 端可见示例（bedrock: false）'
+    condition:
+      bedrock: false
+    actions:
+      left:
+        - open_menu: shop_detail
+          args:
+            category: '{arg.tab}'
+            from: 'shop_hub'
+      right:
+        - 'close'
+        - 'player_command: /spawn'
+      shift_right:
+        - 'console_command: tell {player} 这是一条控制台通知'
+
+  # 7. 翻页 / 多布局切换 / 关闭按钮
+  prev:
+    material: ARROW
+    name: '<white>上一页'
+    actions:
+      - 'prev_page'
+
+  switch:
+    material: COMPASS
+    name: '<yellow>切换视图尺寸 ({layout}/{layouts})'
+    lore:
+      - '<gray>在 3 行简洁版与 5 行扩展版之间无损切换'
+    actions:
+      - type: layout
+        mode: next
+        wrap: true
+
+  close:
+    material: OAK_DOOR
+    name: '<red>关闭界面'
+    actions:
+      - 'close'
+
+  # 8. 直接槽位定位示例（无需写入 layout 字符串，可与 layout 互补叠加）
+  corner_badge:
+    slots: [0, 8]
+    material: GOLD_NUGGET
+    name: '<gold>角标装饰'
+    hide-tooltip: true
+
+
+# ==============================================================================
+# 附录：混合模式（Java @MenuConfig + YAML 覆盖与静态符号扩展）片段参考
+# ==============================================================================
+# 当 Java 模板标注了 @MenuConfig(path = "gui/admin.yml", version = 1) 时：
+#   1. 文件只需覆盖关心的部分；未改的符号沿用 Java declare() 默认值，且支持自动 fillMissing 补齐新版本键；
+#   2. 可在 layout / layouts 中直接引用 YAML items / icons 新增的「未在 Java declare() 声明的静态装饰/按钮符号」
+#      （若布局引用了既未在 Java 声明也未在 YAML items/icons 定义的未知符号，仍按安全策略整份回退代码布局）；
+#   3. 也可覆写顶层 title / bedrock-title / background / events / options / args，或把已有符号升级为多态 icons / frames。
+#
+# version: 1
+# title: '<gradient:#00c6ff:#0072ff>管理面板</gradient>'
+# bedrock-title: '&b管理面板'
+# background:
+#   image: 'pt:gui/admin_bg'
+#   shift: -8
+#   back-shift: -168
+# layout:
+#   - '####`help`####'
+#   - '##`quests`#c#`create`##'
+#   - '#########'
+# items:
+#   # 覆盖 Java 已声明符号（升级为 v2 多态 icons 后，fillMissing 不会覆盖回写旧默认 material/name/lore）
+#   create_btn:
+#     icons:
+#       - condition: 'perm:quests.create'
+#         material: 'ce:pt:icon_create'
+#         name: '<green>创建任务'
+#       - material: BARRIER
+#         name: '<red>无权创建'
+#   # YAML 新增的未在 Java declare() 声明的纯静态按钮
+#   help:
+#     material: KNOWLEDGE_BOOK
+#     name: '<yellow>使用帮助'
+#     actions:
+#       - 'message: <gray>请查看玩家百科获取任务配置指南。'

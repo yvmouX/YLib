@@ -1,11 +1,24 @@
 package cn.yvmou.ylib.menu.internal;
 
-import cn.yvmou.ylib.menu.ActionKind;
 import cn.yvmou.ylib.menu.Items;
+import cn.yvmou.ylib.menu.MenuBuilder;
 import cn.yvmou.ylib.menu.MenuConfig;
 import cn.yvmou.ylib.menu.MenuConfigException;
+import cn.yvmou.ylib.menu.MenuContainerType;
+import cn.yvmou.ylib.menu.MenuContext;
 import cn.yvmou.ylib.menu.MenuDefinition;
+import cn.yvmou.ylib.menu.MenuEventSpec;
+import cn.yvmou.ylib.menu.MenuIconState;
+import cn.yvmou.ylib.menu.MenuItemSpec;
 import cn.yvmou.ylib.menu.MenuTemplate;
+import cn.yvmou.ylib.menu.SymbolBinder;
+import cn.yvmou.ylib.menu.action.ActionRouteMap;
+import cn.yvmou.ylib.menu.action.MenuActionParser;
+import cn.yvmou.ylib.menu.condition.MenuCondition;
+import cn.yvmou.ylib.menu.condition.MenuConditions;
+import cn.yvmou.ylib.menu.spi.MenuBackground;
+import cn.yvmou.ylib.menu.yaml.YamlMenuLoader;
+import cn.yvmou.ylib.utils.StringUtil;
 import org.bukkit.Material;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -19,56 +32,44 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
- * 配置文件层：代码给默认值，文件负责覆盖。
- *
- * <h2>覆盖规则（写死，不留含糊）</h2>
- * <b>配置优先于代码，覆盖粒度是「符号」，不是「槽位」。</b>
- * <table>
- *   <caption>合并语义</caption>
- *   <tr><th>情况</th><th>行为</th></tr>
- *   <tr><td>yml 缺某个符号</td><td>用代码默认值</td></tr>
- *   <tr><td>yml 缺某个字段（只写了 name）</td><td>该字段用代码默认值，其余字段合并</td></tr>
- *   <tr><td>yml 有布局里不存在的符号</td><td>忽略 + 启动 warning</td></tr>
- *   <tr><td>布局里有符号但 yml 没有</td><td>用代码默认值，不报错</td></tr>
- *   <tr><td>yml {@code version} &lt; 代码 {@code version}</td><td>跑迁移链，升版后<b>备份原文件</b>再写回</td></tr>
- *   <tr><td>yml {@code version} &gt; 代码 {@code version}</td><td><b>拒绝加载该文件</b>，提示升级插件</td></tr>
- *   <tr><td>yml 语法错误</td><td>启动失败并打印原因（<b>不静默降级</b>）</td></tr>
- * </table>
- *
- * <h2>「配置脏数据」与「代码写错」两种错误分开处理</h2>
- * 材质名认不出来、符号不在布局里这类属于**配置**问题：记警告、那一项回退默认值，界面照常能开
- * （一个键打错不该让整个菜单的自定义全丢）。而布局解析不了、perPage 与槽位数不匹配属于**代码**
- * 问题，在注册期就已经抛了。
+ * 配置文件层（{@code @MenuConfig} 混合模式）：代码给默认值，文件负责覆盖与扩展静态符号。
+ * <p>
+ * 支持全套 Menu v2 顶层键（{@code id}/{@code type}/{@code title}/{@code bedrock-title}/{@code title-update}/
+ * {@code background}/{@code layout}/{@code layouts}/{@code items}/{@code icons}/{@code events}/{@code options}/{@code args}）、
+ * {@link MenuItemSpec} 全属性、多态条件态 {@code icons}、帧动画与分键位 {@code actions}；
+ * 同时完整保持既有默认骨架生成、{@code fillMissing} 幂等与非法布局整份回退契约。
  */
 public final class MenuConfigLoader {
 
     /** 打进 jar 的只读内置配置前缀。 */
     private static final String RES_PREFIX = "res://";
 
-    /** 布局的键名：与 {@code items} 并列的顶层键。 */
+    /** 单布局的键名。 */
     private static final String KEY_LAYOUT = "layout";
+
+    /** 多布局的键名。 */
+    private static final String KEY_LAYOUTS = "layouts";
+
+    /** 全部合法顶层键集合。 */
+    private static final Set<String> KNOWN_TOP_LEVEL_KEYS = new LinkedHashSet<String>(Arrays.asList(
+            "version", "id", "type", "title", "bedrock-title", "title-update", "background",
+            KEY_LAYOUT, KEY_LAYOUTS, "items", "icons", "events", "options", "args"
+    ));
 
     private MenuConfigLoader() {
     }
 
     /**
      * 读取（必要时生成）某份菜单的配置文件。
-     * <p>
-     * <b>读文件必须排在 {@code MenuBuilder.build} 之前</b>：文件里的 {@code layout} 决定容器怎么切，
-     * 而定义一旦 build 出来就定稿了。因此本类拆成「先读」与「后合并 items」两段
-     * （{@link #readItems}），{@code MenuRegistry} 按这个顺序调。
-     *
-     * @param plugin  宿主插件（定位 dataFolder、读 jar 内资源）
-     * @param template 模板实例（迁移时可能要调用它身上的方法）
-     * @param symbols 代码里声明过的符号（生成默认骨架时要按它写 items）
-     * @param config  模板类上的注解
-     * @return 可读的配置；没有可读的文件时返回 {@code null}（全部用代码默认值）
      */
     public static YamlConfiguration readAll(Plugin plugin, MenuTemplate template,
                                             Map<String, SymbolState> symbols, MenuConfig config) {
@@ -78,7 +79,7 @@ public final class MenuConfigLoader {
                 ? readFromJar(plugin, path.substring(RES_PREFIX.length()))
                 : readFromDisk(plugin, template, symbols, path, config.generateDefault(), config.version());
         if (yaml == null) {
-            return null;     // 没有可读的文件：全部用代码默认值
+            return null;
         }
 
         int codeVersion = config.version();
@@ -91,7 +92,6 @@ public final class MenuConfigLoader {
         }
         if (fileVersion < codeVersion) {
             migrate(plugin, template, path, yaml, config, fileVersion);
-            // 迁移完之后按新版本重新读一次，保证「迁移产物」与「后续读取」看到的是同一份
             yaml = fromJar ? readFromJar(plugin, path.substring(RES_PREFIX.length()))
                     : readFromDisk(plugin, template, symbols, path, false, config.version());
         }
@@ -99,14 +99,7 @@ public final class MenuConfigLoader {
     }
 
     /**
-     * 文件里的布局覆盖。
-     * <p>
-     * <b>整份校验、整份回退</b>：行数与每行的格数一起决定容器大小与分页容量，只认一半的布局
-     * 没有任何意义——回退到代码里那份至少还是一个自洽的界面。这与「材质名写错只回退那一项」
-     * 是同一条政策：代码写错当场抛，配置脏数据回退 + 警告，界面永远开得起来。
-     *
-     * @param yaml     {@link #readAll} 读到的配置；{@code null} 表示没有文件
-     * @param declared 代码里声明过的符号名；布局里出现没声明过的符号属于配置写错（新增符号要动代码）
+     * 单布局覆盖读取（保留原有公开签名）。
      */
     public static String[] readLayout(Plugin plugin, YamlConfiguration yaml, String path, MenuTemplate template,
                                       Set<String> declared) {
@@ -130,14 +123,102 @@ public final class MenuConfigLoader {
         }
     }
 
-    /** 把 yml 里的 items 叠加到定义上；在 {@code MenuBuilder.build} 之后跑。 */
+    /**
+     * 混合模式构建前准备：
+     * <ol>
+     *   <li>叠加 YAML 顶层元数据（{@code type}/{@code title}/{@code bedrock-title}/{@code title-update}/
+     *       {@code background}/{@code options}/{@code args}/{@code events}）到 {@link MenuBuilder}；</li>
+     *   <li>校验 {@code layouts} / {@code layout}（允许引用 YAML {@code items}/{@code icons} 中显式定义的静态符号，
+     *       引用完全未知符号时仍整份回退代码布局并告警）；</li>
+     *   <li>仅当 YAML 中未声明符号被生效布局引用或显式配置了 {@code slot}/{@code slots} 时才物化为额外静态符号。</li>
+     * </ol>
+     */
+    public static List<String[]> prepareHybrid(Plugin plugin, MenuBuilder builder, YamlConfiguration yaml,
+                                               String path, MenuTemplate template) {
+        List<String[]> codeLayouts = template.layouts();
+        if (codeLayouts == null || codeLayouts.isEmpty()) {
+            codeLayouts = Collections.singletonList(template.layout());
+        }
+        if (yaml == null) {
+            return codeLayouts;
+        }
+
+        applyTopLevelMetadata(plugin, builder, yaml, path);
+
+        // 收集 YAML items / icons 节点中尚未在 Java declare() 声明的候选符号
+        Map<String, ConfigurationSection> candidateYamlSymbols = new LinkedHashMap<String, ConfigurationSection>();
+        collectYamlSymbolSections(builder, yaml.getConfigurationSection("items"), candidateYamlSymbols, plugin);
+        collectYamlSymbolSections(builder, yaml.getConfigurationSection("icons"), candidateYamlSymbols, plugin);
+
+        // 解析并校验候选布局（兼容多布局 layouts 与单布局 layout）
+        MenuContainerType effectiveType = builder.containerType() != null
+                ? builder.containerType()
+                : (template.containerType() != null ? template.containerType() : MenuContainerType.CHEST);
+
+        List<String[]> effectiveLayouts = codeLayouts;
+        boolean hasYamlLayouts = yaml.contains(KEY_LAYOUTS) || yaml.contains(KEY_LAYOUT);
+        if (hasYamlLayouts) {
+            List<String[]> candidates = YamlMenuLoader.parseLayouts(yaml.get(KEY_LAYOUTS), yaml.get(KEY_LAYOUT));
+            Set<String> allowedSymbols = new LinkedHashSet<String>(builder.symbols().keySet());
+            allowedSymbols.addAll(candidateYamlSymbols.keySet());
+            try {
+                if (candidates.isEmpty()) {
+                    throw new MenuConfigException("布局表是空的：至少要有一行");
+                }
+                for (String[] pageRows : candidates) {
+                    LayoutParser.Result parsed = effectiveType.isChest()
+                            ? LayoutParser.parse(pageRows, template.columns())
+                            : LayoutParser.parse(pageRows, effectiveType);
+                    for (String symbol : parsed.slotsBySymbol().keySet()) {
+                        if (!allowedSymbols.contains(symbol)) {
+                            throw new MenuConfigException("符号 '" + symbol + "' 没有在代码里声明过，也未在 YAML items/icons 中定义");
+                        }
+                    }
+                }
+                effectiveLayouts = candidates;
+            } catch (MenuConfigException unusable) {
+                MenuLog.warn(plugin, path + " 的 layout 用不了：" + unusable.getMessage() + "；已整份回退代码里的布局");
+                effectiveLayouts = codeLayouts;
+            }
+        }
+
+        // 收集生效布局中实际出现的符号
+        Set<String> symbolsInEffectiveLayouts = new LinkedHashSet<String>();
+        for (String[] pageRows : effectiveLayouts) {
+            try {
+                LayoutParser.Result parsed = effectiveType.isChest()
+                        ? LayoutParser.parse(pageRows, template.columns())
+                        : LayoutParser.parse(pageRows, effectiveType);
+                symbolsInEffectiveLayouts.addAll(parsed.slotsBySymbol().keySet());
+            } catch (MenuConfigException ignored) {
+            }
+        }
+
+        // 仅当被布局引用或显式配置了 slot/slots 时，才将未在 Java 声明的 YAML 符号物化为额外静态符号
+        for (Map.Entry<String, ConfigurationSection> entry : candidateYamlSymbols.entrySet()) {
+            String key = entry.getKey();
+            ConfigurationSection section = entry.getValue();
+            List<Integer> directSlots = YamlMenuLoader.parseDirectSlots(plugin, section.get("slot"), section.get("slots"));
+            if (symbolsInEffectiveLayouts.contains(key) || !directSlots.isEmpty()) {
+                SymbolBinder binder = builder.extraSymbol(key, key);
+                if (!directSlots.isEmpty()) {
+                    binder.slots(directSlots);
+                }
+            }
+        }
+
+        return effectiveLayouts;
+    }
+
+    /** 把 yml 里的 items / icons 叠加到定义上；在 {@code MenuBuilder.build} 之后跑。 */
     public static void readItems(Plugin plugin, MenuDefinition definition, YamlConfiguration yaml,
                                  MenuConfig config) {
         if (yaml == null) {
             return;
         }
         String path = pathOf(definition.template(), config);
-        mergeItems(plugin, definition, path, yaml);
+        mergeItemSection(plugin, definition, path, yaml.getConfigurationSection("items"), "items");
+        mergeItemSection(plugin, definition, path, yaml.getConfigurationSection("icons"), "icons");
         // 升级友好：把代码里有、文件里还没有的键补进去（老配置文件因此不必手动改）
         fillMissing(plugin, definition, path, yaml, config.generateDefault());
         rejectUnknownTopLevelKeys(plugin, path, yaml);
@@ -153,9 +234,111 @@ public final class MenuConfigLoader {
         return path;
     }
 
+    private static void applyTopLevelMetadata(Plugin plugin, MenuBuilder builder, YamlConfiguration yaml, String path) {
+        String rawType = yaml.getString("type");
+        if (!StringUtil.isBlank(rawType)) {
+            MenuContainerType parsed = MenuContainerType.parse(rawType);
+            if (parsed != null) {
+                builder.containerType(parsed);
+            } else {
+                MenuLog.warn(plugin, path + " 无法识别容器类型 '" + rawType + "'，已忽略");
+            }
+        }
+        if (yaml.contains("title")) {
+            List<String> titles = YamlMenuLoader.parseTitleFrames(yaml.get("title"));
+            if (!titles.isEmpty()) {
+                builder.titleFrames(titles);
+            }
+        }
+        if (yaml.contains("bedrock-title")) {
+            builder.bedrockTitle(yaml.getString("bedrock-title"));
+        }
+        if (yaml.contains("title-update")) {
+            builder.titleUpdate(yaml.getInt("title-update", 0));
+        }
+        if (yaml.contains("background")) {
+            MenuBackground bg = YamlMenuLoader.parseBackground(yaml.get("background"));
+            if (bg != null) {
+                builder.background(bg);
+            }
+        }
+        if (yaml.contains("args")) {
+            Map<String, String> args = YamlMenuLoader.parseStringMap(yaml.get("args"));
+            if (!args.isEmpty()) {
+                builder.defaultArgs(args);
+            }
+        }
+        if (yaml.contains("events")) {
+            MenuEventSpec events = MenuEventSpec.parse(plugin, yaml.get("events"));
+            if (!events.isEmpty()) {
+                builder.events(events);
+            }
+        }
+        ConfigurationSection options = yaml.getConfigurationSection("options");
+        if (options != null) {
+            if (options.contains("interaction")) {
+                builder.interaction(YamlMenuLoader.parseInteraction(plugin, options.get("interaction")));
+            }
+            if (options.contains("update")) {
+                builder.update(options.getInt("update", 0));
+            }
+            if (options.contains("delayed-refresh")) {
+                builder.delayedRefresh(options.getBoolean("delayed-refresh", false));
+            }
+            if (options.contains("session-ttl")) {
+                long ttl = options.getLong("session-ttl", 0L);
+                if (ttl > 0L) {
+                    builder.sessionTtl(ttl);
+                }
+            }
+            if (options.contains("filler")) {
+                Items filler = YamlMenuLoader.parseFillerItem(plugin, options.get("filler"));
+                if (filler != null) {
+                    builder.overrideFiller(filler);
+                }
+            }
+        }
+    }
+
+    private static void collectYamlSymbolSections(MenuBuilder builder, ConfigurationSection root,
+                                                  Map<String, ConfigurationSection> candidates,
+                                                  Plugin plugin) {
+        if (root == null) {
+            return;
+        }
+        for (String key : root.getKeys(false)) {
+            ConfigurationSection section = root.getConfigurationSection(key);
+            if (section == null) {
+                continue;
+            }
+            SymbolState existing = findExistingSymbol(builder, key);
+            if (existing != null) {
+                // 既有 Java 声明符号在 YAML 中附加了直接 slot/slots 时同步附加
+                List<Integer> directSlots = YamlMenuLoader.parseDirectSlots(plugin, section.get("slot"), section.get("slots"));
+                if (!directSlots.isEmpty()) {
+                    existing.addDirectSlots(directSlots);
+                }
+                continue;
+            }
+            candidates.put(key, section);
+        }
+    }
+
+    private static SymbolState findExistingSymbol(MenuBuilder builder, String key) {
+        SymbolState byName = builder.symbols().get(key);
+        if (byName != null) {
+            return byName;
+        }
+        for (SymbolState state : builder.symbols().values()) {
+            if (key.equals(state.configKey())) {
+                return state;
+            }
+        }
+        return null;
+    }
+
     // ---------- 读文件 ----------
 
-    /** 读磁盘上的配置；{@code generateDefault} 时缺文件会先生成一份默认骨架。 */
     private static YamlConfiguration readFromDisk(Plugin plugin, MenuTemplate template,
                                                   Map<String, SymbolState> symbols, String path,
                                                   boolean generateDefault, int version) {
@@ -170,13 +353,11 @@ public final class MenuConfigLoader {
         try {
             yaml.load(file);
         } catch (Exception failure) {
-            // 语法错误一律抛：静默降级会让「我明明改了配置」变成一场排查噩梦
             throw new MenuConfigException(path + " 读不出来: " + failure.getMessage(), failure);
         }
         return yaml;
     }
 
-    /** 读 jar 内的只读内置配置；没有就返回 {@code null}（全部用代码默认值）。 */
     private static YamlConfiguration readFromJar(Plugin plugin, String resource) {
         if (plugin == null) {
             return null;
@@ -201,18 +382,11 @@ public final class MenuConfigLoader {
         try {
             stream.close();
         } catch (Exception ignored) {
-            // 关不上就算了，这里不是致命路径
         }
     }
 
     // ---------- 生成默认骨架 ----------
 
-    /**
-     * 按代码默认值生成一份配置。
-     * <p>
-     * 生成出来的是**能直接改的文件**：布局与每个符号的当前默认值都写上。
-     * 收的是 {@code symbols} 而不是已解析的定义——读文件要发生在解析布局之前（布局本身在文件里）。
-     */
     private static void writeDefaults(MenuTemplate template, Map<String, SymbolState> symbols,
                                       String path, File file, int version) {
         YamlConfiguration yaml = new YamlConfiguration();
@@ -221,10 +395,8 @@ public final class MenuConfigLoader {
 
         for (SymbolState state : symbols.values()) {
             if (!isConfigurableItem(state)) {
-                // 分页符号与成品物品（of(ItemStack) / ofStack）没有可覆盖的外观，写出来只会让人以为改了有用
                 continue;
             }
-            // 与「给老文件补键」共用同一段写入逻辑，两处的字段因此不可能漂移
             writeItem(yaml, "items." + state.configKey(), state.items());
         }
 
@@ -239,86 +411,62 @@ public final class MenuConfigLoader {
         }
     }
 
-    /**
-     * 把代码里的布局写成一个**真键**：文件里这一份会覆盖代码，整份写坏则整份回退。
-     * <p>
-     * 生成的文件里没有注释（本库不往菜单配置里写说明），因此「本文件优先」这条只能靠文档交代——
-     * 改完代码里的布局却没生效时，第一嫌疑就是文件里还留着旧的那一份。
-     */
     private static void writeLayout(YamlConfiguration yaml, MenuTemplate template) {
         yaml.set(KEY_LAYOUT, Arrays.asList(template.layout()));
     }
 
     // ---------- 合并 ----------
 
-    /** 把 yml 里的 items 叠加到定义上：写了的以文件为准，缺的回落代码默认值。 */
-    private static void mergeItems(Plugin plugin, MenuDefinition definition, String path, YamlConfiguration yaml) {
-        ConfigurationSection items = yaml.getConfigurationSection("items");
+    private static void mergeItemSection(Plugin plugin, MenuDefinition definition, String path,
+                                         ConfigurationSection items, String sectionName) {
         if (items == null) {
             return;
         }
-        Set<String> seen = new LinkedHashSet<String>();
         for (String key : items.getKeys(false)) {
-            seen.add(key);
             SymbolState state = definition.stateByConfigKey(key);
             if (state == null) {
-                MenuLog.warn(plugin, "配置项 items." + key + " 未在布局中使用，已忽略（" + path + "）");
+                state = definition.stateOf(key);
+            }
+            if (state == null) {
+                MenuLog.warn(plugin, "配置项 " + sectionName + "." + key + " 未在布局中使用，已忽略（" + path + "）");
                 continue;
             }
             if (state.isPaged()) {
-                MenuLog.warn(plugin, "items." + key + " 是分页符号：条目由数据决定，"
+                MenuLog.warn(plugin, sectionName + "." + key + " 是分页符号：条目由数据决定，"
                         + "配置里的 material / name / lore 不生效（" + path + "）");
                 continue;
             }
             ConfigurationSection section = items.getConfigurationSection(key);
             if (section == null) {
-                MenuLog.warn(plugin, "items." + key + " 不是一段配置（缺 material / name / lore），已忽略（"
+                MenuLog.warn(plugin, sectionName + "." + key + " 不是一段配置（缺 material / name / lore），已忽略（"
                         + path + "）");
                 continue;
             }
-            applyItem(plugin, definition, state, section, path, key);
-            bindActions(plugin, state, section, path, key);
+            applyItem(plugin, state, section, path, sectionName, key);
+            bindActions(plugin, state, section, path, sectionName, key);
+            if (state.isYamlDeclared() && !state.hasVisual()) {
+                MenuLog.warn(plugin, "符号 '" + state.symbol() + "' 未配置物品或条件态图标，它的槽位会留空（" + path + "）");
+            }
         }
-        // 布局里没配的符号：用代码默认值，不报错（这是最正常的情况）
     }
 
-    /**
-     * 升级友好：把**代码里有、文件里还没有**的符号键补进文件。
-     *
-     * <h2>为什么值得写盘</h2>
-     * 「缺的键回落代码默认值」保证了**运行**没问题，但服主打开文件看不到那一项——
-     * 于是「这个菜单支持改哪些东西」只能靠翻文档。插件升级新增一个按钮时尤其明显：
-     * 老配置文件里根本没有它的影子。
-     *
-     * <h2>三条自我约束</h2>
-     * <ul>
-     *   <li><b>只加不改</b>：文件里已有的键一律不碰——用户改过的值、用户写的注释全都留着；</li>
-     *   <li><b>没变化就不写盘</b>：文件已完整时直接返回，免得每次启动 mtime 都变、
-     *       让服主以为配置被动过；</li>
-     *   <li><b>只在 {@code generateDefault = true} 时补</b>：那个开关的语义是「这个文件由 YLib 管」，
-     *       关掉它表示文件由运维 / 版本控制提供，库不该往里写东西。</li>
-     * </ul>
-     *
-     * @param generateDefault 来自 {@code @MenuConfig}；为 {@code false} 时只看不写
-     */
     private static void fillMissing(Plugin plugin, MenuDefinition definition, String path,
                                     YamlConfiguration yaml, boolean generateDefault) {
         if (path.startsWith(RES_PREFIX)) {
-            return;      // jar 内置只读配置：不落地、也不回写
+            return;
         }
         boolean modified = false;
         int missing = 0;
-        // 老文件里没有 layout：补上代码里那一份。与 items 同一条政策——
-        // 「文件里看得见这个可改项」比「文件的键恰好跟代码一致」更重要；
-        // 代价是补进去之后它就成为覆盖层（删掉这个键就交还给代码）。
-        if (!yaml.contains(KEY_LAYOUT)) {
+        if (!yaml.contains(KEY_LAYOUT) && !yaml.contains(KEY_LAYOUTS)) {
             writeLayout(yaml, definition.template());
             modified = true;
             missing++;
         }
         for (SymbolState state : definition.symbols().values()) {
-            if (!isConfigurableItem(state)) {
-                // 分页符号与成品物品（of(ItemStack) / ofStack）没有可覆盖的外观（与生成骨架时的口径一致）
+            if (state.isYamlDeclared() || !isConfigurableItem(state)) {
+                continue;
+            }
+            if (yaml.contains("icons." + state.configKey())) {
                 continue;
             }
             if (fillMissingItem(yaml, state)) {
@@ -339,23 +487,27 @@ public final class MenuConfigLoader {
             yaml.save(file);
             MenuLog.warn(plugin, path + " 补齐了 " + missing + " 个新版本的配置项（已有的值都没动）");
         } catch (Exception failure) {
-            // 写不进去不算致命：运行期用的是代码默认值，界面照常
             MenuLog.warn(plugin, path + " 补齐配置项失败: " + failure.getMessage());
         }
     }
 
-    /** 补一个符号缺失的键；返回是否真的动了文件。 */
     private static boolean fillMissingItem(YamlConfiguration yaml, SymbolState state) {
         String base = "items." + state.configKey();
         Items items = state.items();
 
-        // 整项缺失：连键带默认值一起写进去
         if (!yaml.contains(base)) {
             writeItem(yaml, base, items);
             return true;
         }
 
-        // 项在、个别字段缺：只补缺的那些（仅补代码里确实有默认值的字段，避免写入 null 导致每次启动重复补齐）
+        // 若管理员已改用 v2 多态条件图标 / 帧动画 / item 表达式覆写，不再回写旧版默认 material / name / lore
+        if (yaml.contains(base + ".icons")
+                || yaml.contains(base + ".states")
+                || yaml.contains(base + ".frames")
+                || yaml.contains(base + ".item")) {
+            return false;
+        }
+
         boolean modified = false;
         if (!items.dynamicMaterial() && items.material() != null && !yaml.contains(base + ".material")) {
             yaml.set(base + ".material", items.material().name());
@@ -372,9 +524,7 @@ public final class MenuConfigLoader {
         return modified;
     }
 
-    /** 把一个符号的默认外观写进 yaml；生成骨架与补键共用。 */
     private static void writeItem(YamlConfiguration yaml, String base, Items items) {
-        // 动态材质的格子**不写** material 键：写死一个就等于把它钉住，而那正是代码里想避免的
         if (!items.dynamicMaterial() && items.material() != null) {
             yaml.set(base + ".material", items.material().name());
         }
@@ -384,7 +534,6 @@ public final class MenuConfigLoader {
         yaml.set(base + ".lore", loreOf(items));
     }
 
-    /** 是否有可通过配置文件覆盖的外观（分页符号、of(ItemStack) 与 ofStack 动态成品物品均不可覆盖）。 */
     private static boolean isConfigurableItem(SymbolState state) {
         if (state.isPaged()) {
             return false;
@@ -393,126 +542,123 @@ public final class MenuConfigLoader {
         return items != null && items.rawStack() == null && !items.dynamicStack();
     }
 
-    /** 空 lore 写成空列表（写入 {@code null} 会让 YAML 里整个键消失）。 */
     private static List<String> loreOf(Items items) {
         return items.lore() == null ? Collections.<String>emptyList()
                 : new ArrayList<String>(items.lore());
     }
 
-    /** 合并一格物品：逐个字段「文件里有就用文件，没有就回落代码默认值」。 */
-    private static void applyItem(Plugin plugin, MenuDefinition definition, SymbolState state,
-                                  ConfigurationSection section, String path, String key) {
+    /** 合并一格物品、多态条件图标、帧动画与定时周期。 */
+    private static void applyItem(Plugin plugin, SymbolState state, ConfigurationSection section,
+                                  String path, String sectionName, String key) {
         Items base = state.items();
-        if (base == null) {
-            MenuLog.warn(plugin, "items." + key + " 对应的符号没有代码默认物品，无法合并（" + path + "）");
-            return;
+
+        // 定时刷新周期
+        if (section.contains("update")) {
+            state.updateTicks(section.getInt("update", 0));
+        } else if (section.contains("update-ticks")) {
+            state.updateTicks(section.getInt("update-ticks", 0));
         }
-        if (base.rawStack() != null) {
-            MenuLog.warn(plugin, "items." + key + " 对应的符号是 of(ItemStack) 直接接管的成品物品，"
+
+        // 多态条件态 icons / states
+        Object nestedIcons = section.contains("icons") ? section.get("icons") : section.get("states");
+        if (nestedIcons instanceof List) {
+            List<MenuIconState> parsedIcons = YamlMenuLoader.parseConditionalIcons(plugin, nestedIcons, null);
+            if (!parsedIcons.isEmpty()) {
+                state.conditionalIcons(parsedIcons);
+            }
+        }
+
+        // 符号级显隐条件
+        Object visibleRaw = section.get("visible");
+        if (visibleRaw == null && state.conditionalIcons().isEmpty()) {
+            visibleRaw = section.contains("condition") ? section.get("condition") : section.get("cond");
+        }
+        if (visibleRaw != null) {
+            final MenuCondition cond = MenuConditions.parse(plugin, visibleRaw);
+            state.visible(new Predicate<MenuContext>() {
+                @Override
+                public boolean test(MenuContext ctx) {
+                    return cond.test(ctx);
+                }
+            });
+        }
+
+        if (base != null && base.rawStack() != null) {
+            MenuLog.warn(plugin, sectionName + "." + key + " 对应的符号是 of(ItemStack) 直接接管的成品物品，"
                     + "配置覆盖不生效（" + path + "）");
             return;
         }
-        if (base.dynamicStack()) {
+        if (base != null && base.dynamicStack()) {
             boolean hasVisualOverride = section.isString("material")
+                    || section.isString("item")
                     || section.isString("name")
                     || (section.isList("lore") && !section.getStringList("lore").isEmpty());
             if (hasVisualOverride) {
-                MenuLog.warn(plugin, "items." + key + " 对应的符号是 ofStack(函数) 动态生成的成品物品，"
+                MenuLog.warn(plugin, sectionName + "." + key + " 对应的符号是 ofStack(函数) 动态生成的成品物品，"
                         + "配置里的 material / name / lore 不生效（" + path + "）");
             }
             return;
         }
 
-        // 从**代码默认值那一份**起步（不是只取它的材质）：这样文件没写的字段天然回落到默认值
-        Items.Builder builder = Items.basedOn(base);
-        if (section.isString("material")) {
-            String material = section.getString("material");
-            if (base.dynamicMaterial()) {
-                // 动态材质的格子：材质是数据而不是外观，写死它等于把「跟着数据变」这件事关掉
-                MenuLog.warn(plugin, "items." + key + " 的材质由代码按数据算（of(函数)），"
+        Map<String, Object> rawMap = YamlMenuLoader.toMap(section);
+        if (rawMap == null || !YamlMenuLoader.hasVisualKeys(rawMap)) {
+            if (base == null && state.conditionalIcons().isEmpty() && !state.isYamlDeclared()) {
+                MenuLog.warn(plugin, sectionName + "." + key + " 对应的符号没有代码默认物品，无法合并（" + path + "）");
+            }
+            return;
+        }
+
+        // 对动态材质与未知原版材质保持既有清晰告警与精准回退语义
+        Object matObj = rawMap.get("material");
+        if (matObj instanceof String) {
+            String material = ((String) matObj).trim();
+            if (base != null && base.dynamicMaterial()) {
+                MenuLog.warn(plugin, sectionName + "." + key + " 的材质由代码按数据算（of(函数)），"
                         + "配置里的 material 不生效（" + path + "）");
-            } else {
+                rawMap.remove("material");
+            } else if (!material.isEmpty()
+                    && material.indexOf(':') < 0
+                    && material.indexOf('{') < 0
+                    && material.indexOf('%') < 0) {
                 Material resolved = Items.resolve(material);
-                // 认不出来 → 用代码默认材质并警告，而不是整条不生效：一个名字打错不该丢掉整格的文案
                 if (resolved == null) {
-                    MenuLog.warn(plugin, "items." + key + ".material 认不出来: " + material + Items.suggest(material)
+                    MenuLog.warn(plugin, sectionName + "." + key + ".material 认不出来: "
+                            + material + Items.suggest(material)
                             + "，先用代码默认材质（" + path + "）");
-                } else {
-                    // 只把材质这一项标成「文件给的」；名字 / lore 仍走同一套回落规则
-                    builder = Items.of(resolved);
+                    rawMap.remove("material");
                 }
             }
         }
-        if (section.isString("name")) {
-            builder.name(section.getString("name"));
+
+        List<Items> parsedFrames = MenuItemSpec.parseFrames(plugin, rawMap, base);
+        if (!parsedFrames.isEmpty()) {
+            state.overrideItems(parsedFrames.get(0));
+            if (parsedFrames.size() > 1) {
+                state.frames(parsedFrames);
+            }
         }
-        if (section.isList("lore")) {
-            List<String> lore = section.getStringList("lore");
-            builder.lore(lore.toArray(new String[lore.size()]));
-        }
-        state.overrideItems(builder.resolve(base));
     }
 
-    /**
-     * 绑定 yml 的 {@code actions}：一旦配了，它**完全接管**这一格的点击行为。
-     */
+    /** 绑定 yml 的 {@code actions}（支持旧式列表与 v2 分键位路由 Map）。 */
     private static void bindActions(Plugin plugin, SymbolState state, ConfigurationSection section,
-                                    String path, String key) {
-        if (!section.isList("actions")) {
+                                    String path, String sectionName, String key) {
+        if (!section.contains("actions")) {
             return;
         }
-        List<ActionSpec> specs = parseActions(plugin, section, path, key);
-        if (specs.isEmpty()) {
+        ActionRouteMap routes = MenuActionParser.parseRoutes(plugin, section.get("actions"));
+        if (routes.isEmpty()) {
             return;
         }
         if (state.hasClick()) {
-            MenuLog.warn(plugin, "items." + key + " 配了 actions，代码里的 onClick 被忽略（" + path + "）");
+            MenuLog.warn(plugin, sectionName + "." + key + " 配了 actions，代码里的 onClick 被忽略（" + path + "）");
         }
-        state.actionClick(ActionBinder.bind(specs, MenuActionsHolder.get(plugin)));
-    }
-
-    /** 解析 {@code actions} 列表；单条坏掉只跳过那一条并记警告，不让整个插件启动失败。 */
-    private static List<ActionSpec> parseActions(Plugin plugin, ConfigurationSection section, String path, String key) {
-        List<ActionSpec> specs = new ArrayList<ActionSpec>();
-        List<?> raw = section.getList("actions");
-        if (raw == null) {
-            return specs;
-        }
-        for (Object element : raw) {
-            if (!(element instanceof java.util.Map)) {
-                MenuLog.warn(plugin, "items." + key + ".actions 里有一项不是「type: ...」这种写法，已跳过（"
-                        + path + "）");
-                continue;
-            }
-            java.util.Map<?, ?> map = (java.util.Map<?, ?>) element;
-            Object type = map.get("type");
-            ActionKind kind = ActionKind.parse(type == null ? null : String.valueOf(type));
-            if (kind == null) {
-                MenuLog.warn(plugin, "items." + key + ".actions 里有认不出来的 type: " + type
-                        + "（可用：" + ActionKind.describeAll() + "）（" + path + "）");
-                continue;
-            }
-            String parameter = kind.parameter();
-            String argument = parameter == null ? null : string(map.get(parameter));
-            if (parameter != null && (argument == null || argument.isEmpty())) {
-                MenuLog.warn(plugin, "items." + key + ".actions 的 " + kind.name().toLowerCase(java.util.Locale.ROOT)
-                        + " 缺参数 " + parameter + "，已跳过（" + path + "）");
-                continue;
-            }
-            specs.add(new ActionSpec(kind, argument, 0));
-        }
-        return specs;
-    }
-
-    private static String string(Object value) {
-        return value == null ? null : String.valueOf(value);
+        state.bindActionRoutes(routes, plugin);
     }
 
     /** 认不认识的顶层键：记一条警告（可能是旧版本留下的），不影响其余部分。 */
     private static void rejectUnknownTopLevelKeys(Plugin plugin, String path, YamlConfiguration yaml) {
-        Set<String> known = new LinkedHashSet<String>(Arrays.asList("version", KEY_LAYOUT, "items"));
         for (String key : yaml.getKeys(false)) {
-            if (!known.contains(key)) {
+            if (!KNOWN_TOP_LEVEL_KEYS.contains(key)) {
                 MenuLog.warn(plugin, path + " 里有不认识的顶层键 " + key + "（不生效；可能是旧版本留下的）");
             }
         }
@@ -520,14 +666,6 @@ public final class MenuConfigLoader {
 
     // ---------- 版本迁移 ----------
 
-    /**
-     * 跑迁移链并写回文件。
-     * <p>
-     * 迁移前先把原文件备份成 {@code <名字>.v<旧版本>.bak}：迁移一旦写错，服主至少还能拿回原文件。
-     * 迁移函数由 {@link MenuConfig#migrate()} 指名，签名是
-     * {@code static void 名字(YamlConfiguration yaml)}——不带实例是因为它操作的是文件内容，
-     * 而不是某个菜单实例的状态。
-     */
     private static void migrate(Plugin plugin, MenuTemplate template, String path,
                                 YamlConfiguration yaml, MenuConfig config, int fileVersion) {
         String method = config.migrate();
@@ -540,7 +678,6 @@ public final class MenuConfigLoader {
         yaml.set("version", Integer.valueOf(config.version()));
 
         if (path.startsWith(RES_PREFIX)) {
-            // 内置只读配置：迁移结果不落地，只在本进程内生效
             return;
         }
         File file = fileOf(plugin, path);
@@ -556,7 +693,6 @@ public final class MenuConfigLoader {
                 + "，原文件备份为 " + backup.getName());
     }
 
-    /** 调用模板类上的迁移函数；找不到 / 签名不对都当场抛（那是代码 bug）。 */
     private static void invokeMigration(MenuTemplate template, String method, YamlConfiguration yaml) {
         Method found;
         try {
@@ -579,7 +715,7 @@ public final class MenuConfigLoader {
 
     private static File fileOf(Plugin plugin, String path) {
         String name = path.startsWith("/") || path.startsWith("\\") ? path.substring(1) : path;
-        String lower = name.toLowerCase(java.util.Locale.ROOT);
+        String lower = name.toLowerCase(Locale.ROOT);
         if (!lower.endsWith(".yml") && !lower.endsWith(".yaml")) {
             name = name + ".yml";
         }

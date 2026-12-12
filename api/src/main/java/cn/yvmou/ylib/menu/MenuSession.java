@@ -36,6 +36,7 @@ public final class MenuSession {
     private static final class State {
 
         private final Map<String, Object> values = new ConcurrentHashMap<String, Object>();
+        private volatile int layoutIndex;
         private volatile long lastAccess = System.currentTimeMillis();
     }
 
@@ -225,12 +226,94 @@ public final class MenuSession {
         }
     }
 
-    /** 清空：回第一页并丢掉全部自定义键。 */
+    /** 删除一个自定义键（键为空或不存在时安全忽略）。 */
+    public void remove(String key) {
+        if (key == null || key.isEmpty()) {
+            return;
+        }
+        touch();
+        State state = state();
+        if (state != null) {
+            state.values.remove(key);
+        }
+    }
+
+    /**
+     * 对指定数值键原子累加 {@code delta} 并返回累加后的新值。
+     * 键不存在或原值不可解析为数字时按 {@code 0.0} 起算。
+     */
+    public double increment(String key, final double delta) {
+        if (key == null || key.isEmpty()) {
+            throw new MenuConfigException("session 的键不能为空");
+        }
+        touch();
+        State state = state();
+        if (state == null) {
+            return delta;
+        }
+        final double[] updated = new double[1];
+        state.values.compute(key, new java.util.function.BiFunction<String, Object, Object>() {
+            @Override
+            public Object apply(String k, Object current) {
+                double base = parseDouble(current);
+                double next = base + delta;
+                updated[0] = next;
+                return Double.valueOf(next);
+            }
+        });
+        return updated[0];
+    }
+
+    /** 当前多布局页下标，0 起。 */
+    public int layoutIndex() {
+        State state = state();
+        return state == null ? 0 : state.layoutIndex;
+    }
+
+    /** 写入当前多布局页下标（只校验 {@code >= 0}）。 */
+    public void layoutIndex(int index) {
+        if (index < 0) {
+            throw new MenuConfigException("布局页下标不能是负数：" + index);
+        }
+        touch();
+        State state = state();
+        if (state != null) {
+            state.layoutIndex = index;
+        }
+    }
+
+    /** 返回当前 session 中全部键的只读快照。 */
+    public Set<String> keys() {
+        State state = state();
+        if (state == null || state.values.isEmpty()) {
+            return Collections.emptySet();
+        }
+        return Collections.unmodifiableSet(new java.util.LinkedHashSet<String>(state.values.keySet()));
+    }
+
+    /** 清空：回第一页、归零布局下标并丢掉全部自定义键。 */
     public void reset() {
         State state = state();
         if (state != null) {
             state.values.clear();
+            state.layoutIndex = 0;
         }
+    }
+
+    private static double parseDouble(Object value) {
+        if (value instanceof Number) {
+            return ((Number) value).doubleValue();
+        }
+        if (value instanceof String) {
+            String trimmed = ((String) value).trim();
+            if (!trimmed.isEmpty()) {
+                try {
+                    return Double.parseDouble(trimmed);
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        return 0.0D;
     }
 
     /** 这个玩家此刻是否开着这个菜单（由派发层在打开 / 关闭事件里维护）。 */

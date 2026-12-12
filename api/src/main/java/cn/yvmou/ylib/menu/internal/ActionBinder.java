@@ -1,29 +1,29 @@
 package cn.yvmou.ylib.menu.internal;
 
 import cn.yvmou.ylib.menu.ActionContext;
-import cn.yvmou.ylib.menu.ActionKind;
 import cn.yvmou.ylib.menu.ClickHandler;
+import cn.yvmou.ylib.menu.ClickType;
 import cn.yvmou.ylib.menu.MenuActions;
 import cn.yvmou.ylib.menu.MenuContext;
+import cn.yvmou.ylib.menu.MenuControl;
+import cn.yvmou.ylib.menu.MenuSession;
 import cn.yvmou.ylib.menu.Slot;
+import cn.yvmou.ylib.menu.spi.MenuSpiRegistry;
 import org.bukkit.entity.Player;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.plugin.Plugin;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 /**
- * 声明式动作的执行器：把 yml 里的 {@code actions} 列表变成一个 {@link ClickHandler}。
- *
- * <h2>参数替换</h2>
- * 动作参数里可以写 {@code {player}}（玩家名）与 {@code {page}} / {@code {pages}}（页码）。
- * 替换在**执行时**做而不是解析时——页码会随翻页变化，解析期替换等于把它冻在启动那一刻。
- *
- * <h2>安全边界</h2>
- * 命令里的 {@code {player}} 直接替换成玩家名，<b>不做转义</b>：玩家名由服务端保证唯一性与合法性
- * （只含字母数字下划线、长度受限），因此不存在注入空格再拼参数的问题。真正需要宿主负责的是
- * <b>权限判断</b>——{@link MenuActions#playerCommand} 的实现应当自己校验，
- * 而不是指望「yml 里的动作是安全的」。
+ * 声明式动作的执行器与上下文适配器。
+ * <p>
+ * 保留 {@link #bind(List, MenuActions)} 供既有 {@link ActionSpec} 路径兼容，
+ * 并提供 {@link #toActionContext(Plugin, MenuContext)} 供 {@link cn.yvmou.ylib.menu.action.ActionPipeline}
+ * 与 {@link cn.yvmou.ylib.menu.action.ActionRouteMap} 统一适配 {@link MenuContext}。
  */
 public final class ActionBinder implements ClickHandler {
 
@@ -35,7 +35,7 @@ public final class ActionBinder implements ClickHandler {
         this.host = host;
     }
 
-    /** 把一组动作包成点击回调；动作表为空时返回 {@code null}（表示「这一格没有 yml 行为」）。 */
+    /** 把一组旧式 {@link ActionSpec} 包成点击回调；动作表为空时返回 {@code null}。 */
     public static ClickHandler bind(List<ActionSpec> actions, MenuActions host) {
         if (actions == null || actions.isEmpty()) {
             return null;
@@ -43,68 +43,16 @@ public final class ActionBinder implements ClickHandler {
         return new ActionBinder(actions, host);
     }
 
-    @Override
-    public void handle(Slot slot, MenuContext ctx) {
-        ActionContext context = new BinderContext(ctx);
-        for (ActionSpec action : actions) {
-            try {
-                run(action, context);
-            } catch (RuntimeException failure) {
-                // 单条动作失败不该连累后面的动作，但必须留下痕迹
-                MenuLog.warn("声明式动作执行失败: " + action.kind() + " -> " + failure);
-            }
+    /** 将 {@link MenuContext} 统一适配为 {@link ActionContext}（自动携带归属插件与全部 v2 扩展能力）。 */
+    public static ActionContext toActionContext(Plugin plugin, MenuContext ctx) {
+        if (ctx == null) {
+            throw new IllegalArgumentException("MenuContext cannot be null");
         }
+        return new BinderContext(plugin, ctx);
     }
 
-    private void run(ActionSpec action, ActionContext ctx) {
-        Player viewer = ctx.viewer();
-        switch (action.kind()) {
-            case MESSAGE:
-                host.message(viewer, substitute(action.argument(), ctx));
-                return;
-            case PLAYER_COMMAND:
-                host.playerCommand(viewer, stripSlash(substitute(action.argument(), ctx)));
-                return;
-            case CONSOLE_COMMAND:
-                host.consoleCommand(stripSlash(substitute(action.argument(), ctx)));
-                return;
-            case OPEN_MENU:
-                host.openMenu(viewer, substitute(action.argument(), ctx));
-                return;
-            case CLOSE:
-                ctx.close();
-                return;
-            case REFRESH:
-                ctx.refresh();
-                return;
-            case NEXT_PAGE:
-                ctx.page(ctx.page() + 1);
-                ctx.refresh();
-                return;
-            case PREV_PAGE:
-                if (ctx.page() > 0) {
-                    ctx.page(ctx.page() - 1);
-                    ctx.refresh();
-                }
-                return;
-            default:
-                // 枚举被扩展而这里忘了加分支：记一条日志而不是静默无反应
-                MenuLog.warn("未实现的动作类型: " + action.kind());
-        }
-    }
-
-    /** 执行期的参数替换：{@code {player}} / {@code {page}} / {@code {pages}}。 */
-    private static String substitute(String text, ActionContext ctx) {
-        if (text == null) {
-            return "";
-        }
-        String result = text.replace("{player}", ctx.viewer().getName());
-        result = result.replace("{page}", String.valueOf(ctx.page() + 1));
-        return result;
-    }
-
-    /** yml 里写 {@code /home} 和 {@code home} 都认（前导斜杠剥掉，交给宿主决定怎么派发）。 */
-    private static String stripSlash(String command) {
+    /** 去掉命令前导斜杠（支持 {@code /home} 与 {@code home}）。 */
+    public static String stripSlash(String command) {
         if (command == null) {
             return "";
         }
@@ -116,12 +64,83 @@ public final class ActionBinder implements ClickHandler {
         return trimmed.substring(start);
     }
 
-    /** {@link MenuContext} → {@link ActionContext}：只暴露声明式动作该看到的那几样。 */
+    @Override
+    public void handle(Slot slot, MenuContext ctx) {
+        ActionContext context = toActionContext(ctx == null ? null : ctx.plugin(), ctx);
+        for (ActionSpec action : actions) {
+            try {
+                run(action, context);
+            } catch (RuntimeException failure) {
+                MenuLog.warn(context.plugin(), "声明式动作执行失败: " + action.kind() + " -> " + failure);
+            }
+        }
+    }
+
+    private void run(ActionSpec action, ActionContext ctx) {
+        Player viewer = ctx.viewer();
+        MenuActions target = host != null ? host : MenuActionsHolder.get(ctx.plugin());
+        switch (action.kind()) {
+            case MESSAGE:
+                target.message(viewer, substitute(action.argument(), ctx));
+                return;
+            case PLAYER_COMMAND:
+                target.playerCommand(viewer, stripSlash(substitute(action.argument(), ctx)));
+                return;
+            case CONSOLE_COMMAND:
+                target.consoleCommand(stripSlash(substitute(action.argument(), ctx)));
+                return;
+            case OPEN_MENU:
+                target.openMenu(viewer, substitute(action.argument(), ctx));
+                return;
+            case CLOSE:
+                ctx.close();
+                return;
+            case REFRESH:
+                ctx.refresh();
+                return;
+            case REFRESH_TITLE:
+                ctx.refreshTitle();
+                return;
+            case NEXT_PAGE:
+                ctx.page(ctx.page() + 1);
+                ctx.refresh();
+                return;
+            case PREV_PAGE:
+                if (ctx.page() > 0) {
+                    ctx.page(ctx.page() - 1);
+                    ctx.refresh();
+                }
+                return;
+            case ACTIONBAR:
+                target.actionBar(viewer, substitute(action.argument(), ctx));
+                return;
+            case SOUND:
+                target.sound(viewer, substitute(action.argument(), ctx), 1.0F, 1.0F);
+                return;
+            case TITLE:
+                target.title(viewer, substitute(action.argument(), ctx), "", 10, 40, 10);
+                return;
+            default:
+                MenuLog.warn(ctx.plugin(), "旧式 ActionBinder 未实现的动作类型（请使用 MenuActionParser）: " + action.kind());
+        }
+    }
+
+    private static String substitute(String text, ActionContext ctx) {
+        if (text == null) {
+            return "";
+        }
+        String resolved = ctx.resolveText(text);
+        return resolved == null ? "" : resolved;
+    }
+
+    /** {@link MenuContext} → {@link ActionContext} 统一适配器。 */
     private static final class BinderContext implements ActionContext {
 
+        private final Plugin explicitPlugin;
         private final MenuContext ctx;
 
-        BinderContext(MenuContext ctx) {
+        BinderContext(Plugin explicitPlugin, MenuContext ctx) {
+            this.explicitPlugin = explicitPlugin;
             this.ctx = ctx;
         }
 
@@ -131,7 +150,7 @@ public final class ActionBinder implements ClickHandler {
         }
 
         @Override
-        public cn.yvmou.ylib.menu.MenuSession session() {
+        public MenuSession session() {
             return ctx.session();
         }
 
@@ -146,18 +165,124 @@ public final class ActionBinder implements ClickHandler {
         }
 
         @Override
-        public org.bukkit.event.inventory.InventoryClickEvent event() {
+        public InventoryClickEvent event() {
             return ctx.event();
         }
 
         @Override
         public void close() {
-            ctx.menu().close();
+            MenuControl control = ctx.menu();
+            if (control != null) {
+                control.close();
+            }
         }
 
         @Override
         public void refresh() {
-            ctx.menu().refresh();
+            MenuControl control = ctx.menu();
+            if (control != null) {
+                control.refresh();
+            }
+        }
+
+        @Override
+        public MenuContext menuContext() {
+            return ctx;
+        }
+
+        @Override
+        public MenuControl menu() {
+            return ctx.menu();
+        }
+
+        @Override
+        public Slot slot() {
+            return ctx.slot();
+        }
+
+        @Override
+        public ClickType clickType() {
+            return ctx.clickType();
+        }
+
+        @Override
+        public Map<String, String> args() {
+            Map<String, String> current = ctx.args();
+            return current == null ? Collections.<String, String>emptyMap() : current;
+        }
+
+        @Override
+        public Plugin plugin() {
+            return explicitPlugin != null ? explicitPlugin : ctx.plugin();
+        }
+
+        @Override
+        public int pageCount() {
+            return ctx.pageCount();
+        }
+
+        @Override
+        public int layoutIndex() {
+            return ctx.layoutIndex();
+        }
+
+        @Override
+        public int layoutCount() {
+            return ctx.layoutCount();
+        }
+
+        @Override
+        public String resolveText(String raw) {
+            if (raw == null || raw.isEmpty()) {
+                return raw;
+            }
+            String resolved = ctx.resolveText(raw);
+            if (explicitPlugin != null && ctx.plugin() == null) {
+                resolved = MenuSpiRegistry.resolvePlaceholders(explicitPlugin, ctx.viewer(), resolved, ctx);
+            }
+            return resolved;
+        }
+
+        @Override
+        public void refreshSymbol(String symbol) {
+            MenuControl control = ctx.menu();
+            if (control != null) {
+                control.refreshSymbol(symbol);
+            }
+        }
+
+        @Override
+        public void refreshSlots(int... slots) {
+            MenuControl control = ctx.menu();
+            if (control != null) {
+                control.refreshSlots(slots);
+            }
+        }
+
+        @Override
+        public void refreshTitle() {
+            MenuControl control = ctx.menu();
+            if (control != null) {
+                control.refreshTitle();
+            }
+        }
+
+        @Override
+        public void switchLayout(int index) {
+            MenuControl control = ctx.menu();
+            if (control != null) {
+                control.switchLayout(index);
+            }
+        }
+
+        @Override
+        public void openMenu(String menuId, Map<String, String> args) {
+            Player player = ctx.viewer();
+            if (player == null || menuId == null || menuId.trim().isEmpty()) {
+                return;
+            }
+            Map<String, String> safeArgs = args == null ? Collections.<String, String>emptyMap() : args;
+            MenuActionsHolder.get(plugin()).openMenu(player, menuId, safeArgs);
         }
     }
 }

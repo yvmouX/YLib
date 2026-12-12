@@ -1,8 +1,11 @@
 package cn.yvmou.ylib.menu;
 
+import cn.yvmou.ylib.menu.action.ActionRouteMap;
+import cn.yvmou.ylib.menu.condition.MenuCondition;
 import cn.yvmou.ylib.menu.internal.SymbolState;
 import org.bukkit.inventory.ItemStack;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -11,20 +14,9 @@ import java.util.function.Predicate;
 /**
  * 一个符号的声明入口：{@code declare()} 里对同一符号的调用全部链在它身上。
  * <p>
- * 物品一律由 {@link #of(Items.Builder)} 或 {@link #pageItems} 提供，{@link #ph} / {@link #visible} /
- * {@link #onClick} / {@link #onItemDrop} 都是**修饰**——先说清「这一格长什么样」，再说「打开时填什么值、
- * 什么条件下显示、点了做什么 / 拉进什么」。
- * <p>
- * {@link #pageItems} 与 {@link #of} 互斥：一个符号要么是固定物品，要么是按页铺的条目区，
- * 两者同时声明就是语义冲突，因此会在声明时当场抛（见 {@code 文档/菜单.md}「启动期校验」）。
- * <p>
- * <b>分页条目怎么响应点击</b>：条目区整体只有一份点击回调——回调拿到的 {@code slot} 就是被点的那一格，
- * 用 {@link MenuContext#indexInSymbol(Slot)} 换成页内下标即可定位到具体条目：
- * <pre>{@code
- * b.symbol('l', "quest_entry")
- *     .pageItems((viewer, page, perPage) -> renderRows(viewer, page, perPage))
- *     .onClick((slot, ctx) -> open(ctx.page() * ctx.perPage() + ctx.indexInSymbol(slot)));
- * }</pre>
+ * 物品可由 {@link #of(Items.Builder)}、{@link #icon(MenuCondition, Items.Builder)}、{@link #frames(Items.Builder...)}
+ * 或 {@link #pageItems} 提供，{@link #ph} / {@link #visible} / {@link #update(int)} / {@link #slots(int...)} /
+ * {@link #actions(ActionRouteMap)} / {@link #onClick} / {@link #onItemDrop} 负责行为与动态修饰。
  */
 public final class SymbolBinder {
 
@@ -52,11 +44,96 @@ public final class SymbolBinder {
         return of(Items.of(stack));
     }
 
+    /** 追加一条多态条件态图标（渲染时自顶向下命中首个条件成立的项）。 */
+    public SymbolBinder icon(MenuCondition condition, Items.Builder builder) {
+        if (builder == null) {
+            throw new MenuConfigException("符号 '" + state.symbol() + "' 的 icon(...) 传了 null 物品");
+        }
+        return icon(MenuIconState.of(condition, builder.build()));
+    }
+
+    /** 追加一条带独立点击路由的多态条件态图标。 */
+    public SymbolBinder icon(MenuCondition condition, Items.Builder builder, ActionRouteMap actions) {
+        if (builder == null) {
+            throw new MenuConfigException("符号 '" + state.symbol() + "' 的 icon(...) 传了 null 物品");
+        }
+        return icon(MenuIconState.of(condition, builder.build(), actions));
+    }
+
+    /** 追加一条完整配置的 {@link MenuIconState}。 */
+    public SymbolBinder icon(MenuIconState iconState) {
+        if (iconState == null) {
+            throw new MenuConfigException("符号 '" + state.symbol() + "' 的 icon(...) 传了 null");
+        }
+        if (state.isPaged()) {
+            throw new MenuConfigException("符号 '" + state.symbol()
+                    + "' 同时声明了 pageItems 与条件态图标，语义冲突");
+        }
+        state.addConditionalIcon(iconState);
+        return this;
+    }
+
+    /** 声明符号级帧动画（多个 {@link Items.Builder} 轮播）。 */
+    public SymbolBinder frames(Items.Builder... builders) {
+        if (builders == null || builders.length == 0) {
+            throw new MenuConfigException("符号 '" + state.symbol() + "' 的 frames(...) 不能为空");
+        }
+        if (state.isPaged()) {
+            throw new MenuConfigException("符号 '" + state.symbol()
+                    + "' 同时声明了 pageItems 与帧动画，语义冲突");
+        }
+        List<Items> built = new ArrayList<Items>(builders.length);
+        for (Items.Builder builder : builders) {
+            if (builder != null) {
+                built.add(builder.build());
+            }
+        }
+        if (built.isEmpty()) {
+            throw new MenuConfigException("符号 '" + state.symbol() + "' 的 frames(...) 全为 null");
+        }
+        state.frames(built);
+        return this;
+    }
+
+    /** 声明符号级帧动画（已构建的 {@link Items} 列表）。 */
+    public SymbolBinder frames(List<Items> frames) {
+        if (frames == null || frames.isEmpty()) {
+            return this;
+        }
+        if (state.isPaged()) {
+            throw new MenuConfigException("符号 '" + state.symbol()
+                    + "' 同时声明了 pageItems 与帧动画，语义冲突");
+        }
+        state.frames(frames);
+        return this;
+    }
+
+    /** 设置本符号的定时刷新 / 动画推进周期（tick，{@code 0} 表示不单独轮询）。 */
+    public SymbolBinder update(int ticks) {
+        state.updateTicks(ticks);
+        return this;
+    }
+
+    /** 绑定符号级分键位声明式动作路由表。 */
+    public SymbolBinder actions(ActionRouteMap routes) {
+        state.actionRoutes(routes == null ? ActionRouteMap.EMPTY : routes);
+        return this;
+    }
+
+    /** 显式绑定直接槽位下标（与 ASCII 布局互补；叠加在所有布局页上）。 */
+    public SymbolBinder slots(int... directSlots) {
+        state.addDirectSlots(directSlots);
+        return this;
+    }
+
+    /** 显式绑定直接槽位下标列表。 */
+    public SymbolBinder slots(List<Integer> directSlots) {
+        state.addDirectSlots(directSlots);
+        return this;
+    }
+
     /**
      * 打开时求值的占位符。
-     * <p>
-     * <b>求值时机是「每次打开 / 刷新」，不是构建期</b>——构建期冻结的数值（任务数、页码、余额）
-     * 永远不会更新，而那正是菜单上最需要变的那部分。
      */
     public SymbolBinder ph(String name, Function<MenuContext, String> value) {
         if (value == null) {
@@ -79,6 +156,20 @@ public final class SymbolBinder {
         return this;
     }
 
+    /** 以 {@link MenuCondition} 声明显隐条件（避免与 {@link #visible(Predicate)} 产生 lambda 重载二义性）。 */
+    public SymbolBinder visibleWhen(final MenuCondition condition) {
+        if (condition == null) {
+            throw new MenuConfigException("符号 '" + state.symbol() + "' 的 visibleWhen(...) 传了 null");
+        }
+        state.visible(new Predicate<MenuContext>() {
+            @Override
+            public boolean test(MenuContext ctx) {
+                return condition.test(ctx);
+            }
+        });
+        return this;
+    }
+
     /** 全量兜底回调：任何没被更精确规则接住的点击都走它。优先级最低。 */
     public SymbolBinder onClick(ClickHandler handler) {
         requireHandler(handler);
@@ -93,6 +184,16 @@ public final class SymbolBinder {
         }
         requireHandler(handler);
         state.kindClick(kind, handler);
+        return this;
+    }
+
+    /** 按精确 {@link ClickType}（含 Shift/Ctrl 修饰键组合）注册点击回调。 */
+    public SymbolBinder onClick(ClickType type, ClickHandler handler) {
+        if (type == null) {
+            throw new MenuConfigException("符号 '" + state.symbol() + "' 的 ClickType 是 null");
+        }
+        requireHandler(handler);
+        state.exactTypeClick(type, handler);
         return this;
     }
 
@@ -132,14 +233,7 @@ public final class SymbolBinder {
         return this;
     }
 
-    /**
-     * 让这一格**接收玩家拉进来的物品**：手上带着物品点它、或把物品拖到它上面时，把物品交给回调。
-     * <p>
-     * 与 {@link #onClick(ClickHandler)} 并存时以它为准——手上有物品就是「放入」，点击回调不再触发
-     * （见 {@link ItemDropHandler}）。没有它的话，这一格的手势就只是普通点击。
-     * <p>
-     * 典型用途是「用一件物品当图标 / 当模板」：{@code .onItemDrop((slot, ctx, item) -> setIcon(item.getType()))}。
-     */
+    /** 让这一格接收玩家拉进来的物品。 */
     public SymbolBinder onItemDrop(ItemDropHandler handler) {
         if (handler == null) {
             throw new MenuConfigException("符号 '" + state.symbol() + "' 的接收物品回调是 null：不接收就不要注册");
@@ -148,13 +242,8 @@ public final class SymbolBinder {
         return this;
     }
 
-    /**
-     * 把这个符号变成**分页条目区**：每页条数 = 该符号在布局里出现的格数。
-     *
-     * @param fetcher 按页取数据：{@code (viewer, page, perPage) -> 这一页的条目}；
-     *                {@code perPage} 由框架给（布局决定），调用方不该另写常量
-     */
-    public SymbolBinder pageItems(Fetcher fetcher) {
+    /** 把这个符号变成**分页条目区**：每页条数 = 该符号在布局里出现的格数。 */
+    public SymbolBinder pageItems(final Fetcher fetcher) {
         if (fetcher == null) {
             throw new MenuConfigException("符号 '" + state.symbol() + "' 的 pageItems 数据源是 null");
         }
@@ -164,7 +253,6 @@ public final class SymbolBinder {
                 return fetcher.fetch(viewer, page, perPage);
             }
 
-            /** 便捷写法不报总条数：{@code pageCount()} 因此是「未知」。 */
             @Override
             public int total(org.bukkit.entity.Player viewer) {
                 return -1;
@@ -172,17 +260,12 @@ public final class SymbolBinder {
         });
     }
 
-    /**
-     * 同上，但由数据源自己报告总条数（{@link PageSource#total}）。
-     * <p>
-     * 只有需要「页码指示器显示真实总页数」或「用总页数判断能不能翻」时才用它；
-     * 只要「取第几页」的话 {@link #pageItems(Fetcher)} 更短。
-     */
+    /** 同上，但由数据源自己报告总条数（{@link PageSource#total}）。 */
     public SymbolBinder pageItems(PageSource source) {
         if (source == null) {
             throw new MenuConfigException("符号 '" + state.symbol() + "' 的 pageItems 数据源是 null");
         }
-        if (state.items() != null) {
+        if (state.items() != null || !state.frames().isEmpty() || !state.conditionalIcons().isEmpty()) {
             throw new MenuConfigException("符号 '" + state.symbol()
                     + "' 同时声明了 pageItems 与静态物品，语义冲突");
         }
@@ -190,12 +273,7 @@ public final class SymbolBinder {
         return this;
     }
 
-    /**
-     * 快捷：上一页按钮（到底了就什么都不做）。
-     * <p>
-     * 等价于 {@code onClick((slot, ctx) -> { if (ctx.page() > 0) { ctx.page(ctx.page() - 1); ctx.menu().refresh(); } })}。
-     * 边界判断在业务侧完成：框架不知道总页数（游标式数据源的 {@code total()} 返回 -1）。
-     */
+    /** 快捷：上一页按钮（到底了就什么都不做）。 */
     public SymbolBinder previousPage() {
         return onClick(new ClickHandler() {
             @Override
@@ -208,14 +286,7 @@ public final class SymbolBinder {
         });
     }
 
-    /**
-     * 快捷：下一页按钮。
-     * <p>
-     * <b>不要靠「返回空列表」猜到底</b>——空列表也可能只是这一页恰好没数据（筛选后），把它当成
-     * 「没有下一页」会让玩家永远翻不过去。因此判断顺序是：
-     * 总页数已知（{@code pageCount() >= 0}）就用它；未知时退化为「这一页取满了 {@code perPage} 条
-     * 即还有下一页」（{@link MenuContext#pageSize()} 是这一页**实际取到**的条数，不是格子数）。
-     */
+    /** 快捷：下一页按钮。 */
     public SymbolBinder nextPage() {
         return onClick(new ClickHandler() {
             @Override

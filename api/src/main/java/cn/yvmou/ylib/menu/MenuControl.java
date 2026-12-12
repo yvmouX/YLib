@@ -2,6 +2,9 @@ package cn.yvmou.ylib.menu;
 
 import org.bukkit.entity.Player;
 
+import java.util.Collections;
+import java.util.Map;
+
 /**
  * 回调里能对**菜单本身**做的事。
  * <p>
@@ -35,4 +38,39 @@ public interface MenuControl {
 
     /** 清空某个玩家在这个菜单上的持久状态（页码、筛选条件），下次打开回到初始状态。 */
     void resetSession(Player viewer);
+
+    // ---------- Menu v2 局部刷新 / 动态标题 / 多布局 / 参数 ----------
+
+    /** 仅重绘指定符号占据的槽位（默认退化为整页 {@link #refresh()}）。 */
+    default void refreshSymbol(String symbol) {
+        refresh();
+    }
+
+    /** 仅重绘指定槽位下标集合（默认退化为整页 {@link #refresh()}）。 */
+    default void refreshSlots(int... slots) {
+        refresh();
+    }
+
+    /** 原地刷新当前打开菜单的标题（由视图实现）。 */
+    default void refreshTitle() {
+    }
+
+    /** 切换到指定多布局页（0 起；由视图实现）。 */
+    default void switchLayout(int index) {
+    }
+
+    /** 当前所在多布局页下标，0 起。 */
+    default int layoutIndex() {
+        return 0;
+    }
+
+    /** 菜单总布局页数（单布局菜单返回 1）。 */
+    default int layoutCount() {
+        return 1;
+    }
+
+    /** 当前视图生效的只读参数表。 */
+    default Map<String, String> args() {
+        return Collections.emptyMap();
+    }
 }

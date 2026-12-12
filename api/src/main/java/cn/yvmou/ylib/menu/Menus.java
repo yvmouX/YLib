@@ -1,12 +1,26 @@
 package cn.yvmou.ylib.menu;
 
+import cn.yvmou.ylib.menu.action.ActionFactory;
+import cn.yvmou.ylib.menu.action.MenuActionParser;
+import cn.yvmou.ylib.menu.condition.ConditionFactory;
+import cn.yvmou.ylib.menu.condition.MenuConditions;
 import cn.yvmou.ylib.menu.internal.MenuActionsHolder;
 import cn.yvmou.ylib.menu.internal.MenuLog;
 import cn.yvmou.ylib.menu.internal.MenuRegistry;
 import cn.yvmou.ylib.menu.internal.MenuScheduler;
+import cn.yvmou.ylib.menu.spi.MenuEconomyProvider;
+import cn.yvmou.ylib.menu.spi.MenuItemProvider;
+import cn.yvmou.ylib.menu.spi.MenuPlaceholderResolver;
+import cn.yvmou.ylib.menu.spi.MenuSpiRegistry;
+import cn.yvmou.ylib.menu.spi.MenuTextRenderer;
+import cn.yvmou.ylib.menu.spi.MenuTitleDecorator;
+import cn.yvmou.ylib.menu.spi.MenuTitleUpdater;
+import cn.yvmou.ylib.menu.yaml.YamlMenuLoader;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
+import java.io.File;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -14,14 +28,14 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
- * 菜单的入口：**注册**（把模板解析成不可变定义）、**打开**与**按插件隔离回收**。
+ * 菜单的统一入口：**注册**（Java 模板 / 纯 YAML）、**打开**（支持传参）、**热重载**、**SPI 与扩展注册**与**按插件隔离回收**。
  */
 public final class Menus {
 
     private Menus() {
     }
 
-    // ---------- 注册与派发 ----------
+    // ---------- 注册、纯 YAML 加载与派发 ----------
 
     /** 注册事件派发（共享运行时下由 {@code YLibPlugin} 统一托管，调用本方法保持幂等）。 */
     public static void init(Plugin plugin) {
@@ -31,6 +45,21 @@ public final class Menus {
     /** 扫描 {@code @MenuConfig}、执行 {@code layout()} / {@code declare()}、合并 yml 并缓存不可变定义。 */
     public static MenuDefinition register(Plugin plugin, MenuTemplate template) {
         return MenuRegistry.register(plugin, template);
+    }
+
+    /** 从内存 {@link YamlConfiguration} 加载并注册纯 YAML 菜单。 */
+    public static MenuDefinition loadYaml(Plugin plugin, String id, YamlConfiguration yaml) {
+        return YamlMenuLoader.loadYaml(plugin, id, yaml);
+    }
+
+    /** 从磁盘 YAML 文件加载并注册纯 YAML 菜单（支持后续 {@link #reload}/{@link #reloadAll} 热重载）。 */
+    public static MenuDefinition loadYaml(Plugin plugin, File file) {
+        return YamlMenuLoader.loadFile(plugin, file);
+    }
+
+    /** 递归扫描目录下所有 {@code .yml}/{@code .yaml} 菜单文件并逐一注册（单文件出错自动隔离并记警告）。 */
+    public static List<MenuDefinition> loadDirectory(Plugin plugin, File directory) {
+        return YamlMenuLoader.loadDirectory(plugin, directory);
     }
 
     /** 注销已注册的菜单模板，释放定义/模板引用并关闭正在查看该菜单的视图。 */
@@ -44,6 +73,16 @@ public final class Menus {
     }
 
     // ---------- 打开 / 关闭 / 刷新 ----------
+
+    /** 按菜单 ID 打开已注册菜单（适用于纯 YAML 与自定义 ID 模板）。 */
+    public static MenuSession open(String menuId, Player viewer) {
+        return MenuRegistry.open(menuId, viewer);
+    }
+
+    /** 按菜单 ID 并携带动态参数 {@code args} 打开已注册菜单。 */
+    public static MenuSession open(String menuId, Player viewer, Map<String, String> args) {
+        return MenuRegistry.open(menuId, viewer, args);
+    }
 
     public static MenuSession open(MenuTemplate template, Player viewer) {
         return MenuRegistry.open(template, viewer, Collections.<String, String>emptyMap());
@@ -66,6 +105,12 @@ public final class Menus {
         return MenuRegistry.open(definition, viewer, titleVars, state);
     }
 
+    /** 完整打开入口：同时传入标题变量 {@code titleVars}、参数表 {@code args} 与会话初始化回调。 */
+    public static MenuSession open(MenuDefinition definition, Player viewer, Map<String, String> titleVars,
+                                   Map<String, String> args, Consumer<MenuSession> state) {
+        return MenuRegistry.open(definition, viewer, titleVars, args, state);
+    }
+
     public static MenuSession open(MenuTemplate template, Player viewer, Consumer<MenuSession> state) {
         return open(template, viewer, Collections.<String, String>emptyMap(), state);
     }
@@ -77,6 +122,12 @@ public final class Menus {
             state.accept(session);
         }
         return open(template, viewer, titleVars);
+    }
+
+    /** 完整模板打开入口：同时传入标题变量 {@code titleVars}、参数表 {@code args} 与会话初始化回调。 */
+    public static MenuSession open(MenuTemplate template, Player viewer, Map<String, String> titleVars,
+                                   Map<String, String> args, Consumer<MenuSession> state) {
+        return MenuRegistry.open(template, viewer, titleVars, args, state);
     }
 
     public static MenuSession session(Class<?> menu, Player viewer) {
@@ -128,8 +179,7 @@ public final class Menus {
     }
 
     /**
-     * 按插件隔离卸载：仅清理 {@code plugin} 注册的菜单、视图、session 与回调，绝不影响其他插件。
-     * （{@code YLib.shutdown(plugin)} 会自动调用本方法）。
+     * 按插件隔离卸载：仅清理 {@code plugin} 注册的菜单、视图、session、SPI、自定义条件/动作与回调。
      */
     public static void shutdown(Plugin plugin) {
         MenuRegistry.shutdown(plugin);
@@ -144,6 +194,11 @@ public final class Menus {
 
     public static MenuDefinition reload(Plugin plugin, MenuTemplate template) {
         return MenuRegistry.reload(plugin, template);
+    }
+
+    /** 按菜单 ID 热重载单个菜单（兼容 {@code @MenuConfig} 与纯 YAML 磁盘文件）。 */
+    public static MenuDefinition reload(Plugin plugin, String menuId) {
+        return MenuRegistry.reload(plugin, menuId);
     }
 
     /** 仅重载 {@code plugin} 归属的全部菜单（传 {@code null} 时重载全部）。 */
@@ -168,8 +223,50 @@ public final class Menus {
         MenuScheduler.registerEntity(plugin, entityNextTick);
     }
 
-    /** 为指定插件登记 yml 声明式动作的宿主实现。 */
+    /** 为指定插件登记 yml 声明式动作的宿主覆写实现。 */
     public static void actions(Plugin plugin, MenuActions implementation) {
         MenuActionsHolder.set(plugin, implementation);
+    }
+
+    // ---------- Menu v2 SPI 与条件/动作扩展快捷注册（plugin == null 为全局默认） ----------
+
+    /** 按前缀注册自定义物品提供者（如 {@code "ce"}/{@code "ia"}/{@code "mm"}）；传 {@code null} 移除。 */
+    public static void itemProvider(Plugin plugin, String prefix, MenuItemProvider provider) {
+        MenuSpiRegistry.registerItemProvider(plugin, prefix, provider);
+    }
+
+    /** 注册外部占位符解析器（如 PlaceholderAPI）；传 {@code null} 移除。 */
+    public static void placeholderResolver(Plugin plugin, MenuPlaceholderResolver resolver) {
+        MenuSpiRegistry.registerPlaceholderResolver(plugin, resolver);
+    }
+
+    /** 注册自定义文本渲染器覆盖内置默认实现；传 {@code null} 恢复默认。 */
+    public static void textRenderer(Plugin plugin, MenuTextRenderer renderer) {
+        MenuSpiRegistry.registerTextRenderer(plugin, renderer);
+    }
+
+    /** 注册标题位图底板装饰器；传 {@code null} 移除。 */
+    public static void titleDecorator(Plugin plugin, MenuTitleDecorator decorator) {
+        MenuSpiRegistry.registerTitleDecorator(plugin, decorator);
+    }
+
+    /** 注册动态标题更新器；传 {@code null} 移除。 */
+    public static void titleUpdater(Plugin plugin, MenuTitleUpdater updater) {
+        MenuSpiRegistry.registerTitleUpdater(plugin, updater);
+    }
+
+    /** 注册经济提供者；传 {@code null} 移除。 */
+    public static void economyProvider(Plugin plugin, MenuEconomyProvider provider) {
+        MenuSpiRegistry.registerEconomyProvider(plugin, provider);
+    }
+
+    /** 注册自定义条件类型工厂；传 {@code null} 移除。 */
+    public static void registerCondition(Plugin plugin, String type, ConditionFactory factory) {
+        MenuConditions.register(plugin, type, factory);
+    }
+
+    /** 注册自定义动作类型工厂；传 {@code null} 移除。 */
+    public static void registerAction(Plugin plugin, String type, ActionFactory factory) {
+        MenuActionParser.register(plugin, type, factory);
     }
 }

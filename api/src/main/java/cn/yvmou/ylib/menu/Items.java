@@ -1,38 +1,33 @@
 package cn.yvmou.ylib.menu;
 
+import cn.yvmou.ylib.menu.internal.MenuItems;
+import cn.yvmou.ylib.menu.internal.MenuLog;
+import cn.yvmou.ylib.menu.spi.MenuSpiRegistry;
+import cn.yvmou.ylib.menu.spi.MenuTextRenderer;
+import cn.yvmou.ylib.utils.StringUtil;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
+import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.plugin.Plugin;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
- * 物品构建器：**「四级阶梯」的唯一入口**。
- *
- * <table>
- *   <caption>四级阶梯（模板里写死材质、yml 里读材质、接管成品物品、材质随数据变）</caption>
- *   <tr><th>入口</th><th>什么时候用</th></tr>
- *   <tr><td>{@link #of(Material)}</td><td>模板里写死材质（编译期常量）</td></tr>
- *   <tr><td>{@link #of(String)}</td><td>材质名来自 yml —— 启动期解析，认不出来就报错</td></tr>
- *   <tr><td>{@link #of(ItemStack)}</td><td>直接接管一个成品物品（带 NBT / 组件的外部物品）</td></tr>
- *   <tr><td>{@link #of(java.util.function.Function)}</td><td>材质**打开时才算**：图标跟着数据走（「当前选中的那件东西」）</td></tr>
- * </table>
- *
- * <b>为什么必须有一个 {@code ItemStack} 直传重载</b>：否则框架会被 {@code Material} 枚举绑死，
- * 也就无法处理带自定义数据的外部物品。
- * <p>
- * <b>为什么名字与 lore 收 {@code &} 字符串而不是 {@code Component}</b>：模板、yml、占位符里到处都是
- * {@code &7}，让使用者每次手动 {@code Component.text(...)} 是负担；转换点在本类内部只有一处，
- * 换成 Component 实现也只是这一处的事，对外不必把 Adventure 泄漏成 API 依赖。
- * <p>
- * {@code name} / {@code lore} 里可以写 {@code {名字}} 占位符，由 {@link SymbolBinder#ph} 提供取值。
- * <b>材质不走占位符</b>：它是物品的身份而不是文案，需要它随数据变就用 {@link #of(java.util.function.Function)}——
- * 材质在「每次渲染」时求值，与占位符同一时机。
+ * 物品构建器：支持静态材质、yml 材质名、成品 {@link ItemStack}、动态函数、外部 SPI 自定义物品表达式
+ * （{@link #ofCustom(String)}）以及完整的富属性声明。
  */
 public final class Items {
 
@@ -44,41 +39,51 @@ public final class Items {
      */
     public static final NamespacedKey UI_ITEM_KEY = NamespacedKey.fromString("ylib:ui_item");
 
-    /** 材质；{@link #of(ItemStack)} 与 {@link #of(java.util.function.Function)} 造出来的是 {@code null}。 */
+    /** 静态材质；由 {@link #of(ItemStack)} / {@link #of(Function)} / {@link #ofStack} / {@link #ofCustom} 构造时为 {@code null}。 */
     private final Material material;
 
-    /**
-     * 动态材质：每次渲染按当前上下文算一个材质；其余路径造出来的是 {@code null}。
-     * <p>
-     * 与 {@link #material} 是**同一个概念的两个来源**，同时只有一个有值（构造处保证）。
-     */
-    private final java.util.function.Function<MenuContext, Material> materialSource;
+    /** 动态材质：每次渲染按当前上下文算一个材质。 */
+    private final Function<MenuContext, Material> materialSource;
 
-    /** 直接接管的成品物品；其余路径造出来的是 {@code null}。 */
+    /** 直接接管的成品物品。 */
     private final ItemStack stack;
 
-    /** 动态成品物品：每次渲染按当前上下文构造一个成品 {@link ItemStack}（适配 CraftEngine 等外部自定义物品）。 */
-    private final java.util.function.Function<MenuContext, ItemStack> stackSource;
+    /** 动态成品物品：每次渲染按当前上下文构造一个成品 {@link ItemStack}。 */
+    private final Function<MenuContext, ItemStack> stackSource;
 
-    /** yml 里写的材质名；只有 {@link #of(String)} 造的才有。 */
+    /** 自定义物品表达式（如 {@code ce:pt:icon_vip}、{@code head:{player}}）。 */
+    private final String customExpr;
+
+    /** yml 里写的材质名；只有 {@link #of(String)} 构造时才有。 */
     private final String configName;
 
     private String name;
-    private java.util.List<String> lore;
-    private int amount = 1;
+    private List<String> lore;
+    private Integer amount;
+    private String amountPlaceholder;
     private Integer customModelData;
-    private boolean glow;
+    private String itemModel;
+    private Boolean hideTooltip;
+    private Boolean glow;
+    private Boolean unbreakable;
+    private Integer damage;
+    private Integer color;
+    private Map<String, Integer> enchantments;
+    private String skull;
+    private String potion;
+    private Map<String, String> pdc;
     private ItemFlag[] flags;
     private Consumer<ItemMeta> metaMutator;
-    private boolean realItem;
+    private Boolean realItem;
 
-    private Items(Material material, java.util.function.Function<MenuContext, Material> materialSource,
-                  ItemStack stack, java.util.function.Function<MenuContext, ItemStack> stackSource,
-                  String configName) {
+    private Items(Material material, Function<MenuContext, Material> materialSource,
+                  ItemStack stack, Function<MenuContext, ItemStack> stackSource,
+                  String customExpr, String configName) {
         this.material = material;
         this.materialSource = materialSource;
         this.stack = stack;
         this.stackSource = stackSource;
+        this.customExpr = customExpr;
         this.configName = configName;
     }
 
@@ -87,22 +92,16 @@ public final class Items {
         if (material == null) {
             throw new MenuConfigException("物品材质是 null：界面里摆了这一格，就得给它一个材质");
         }
-        return new Builder(new Items(material, null, null, null, null));
+        return new Builder(new Items(material, null, null, null, null, null));
     }
 
-    /**
-     * yml 读来的材质走这里：**字符串 + 启动期解析 + 改名建议**。
-     * <p>
-     * {@code Material} 的成员会改名、会增删（{@code GRASS} → {@code SHORT_GRASS}），而这属于**数据变更**
-     * 而不是 API 变更——服主升级服务端后，他 yml 里那个名字就废了。把解析放在启动期并给出建议，
-     * 能把这类问题变成一条可读的报错，而不是运行期的一个异常或一张纸。
-     */
+    /** yml 读来的原版材质名：启动期解析并在未知材质时给出改名建议。 */
     public static Builder of(String configName) {
         Material material = resolve(configName);
         if (material == null) {
             throw new MenuConfigException("未知材质 '" + configName + "'" + suggest(configName));
         }
-        return new Builder(new Items(material, null, null, null, configName));
+        return new Builder(new Items(material, null, null, null, null, configName));
     }
 
     /** 直接接管一个成品物品（带 NBT / 组件的外部物品）；{@code null} 会被拒绝。 */
@@ -110,46 +109,34 @@ public final class Items {
         if (stack == null) {
             throw new MenuConfigException("物品是 null：要留空请用 fillEmpty，而不是 of(null)");
         }
-        return new Builder(new Items(null, null, stack.clone(), null, null));
+        return new Builder(new Items(null, null, stack.clone(), null, null, null));
     }
 
-    /**
-     * 动态成品物品：每次渲染按当前上下文构造成品 {@link ItemStack}（例如 CraftEngine 图标随状态切换）。
-     * 求值返回 {@code null} 或抛异常时回退为纸并记录警告。
-     */
-    public static Builder ofStack(java.util.function.Function<MenuContext, ItemStack> stackSource) {
+    /** 动态成品物品：每次渲染按当前上下文构造成品 {@link ItemStack}。 */
+    public static Builder ofStack(Function<MenuContext, ItemStack> stackSource) {
         if (stackSource == null) {
             throw new MenuConfigException("动态物品函数是 null");
         }
-        return new Builder(new Items(null, null, null, stackSource, null));
+        return new Builder(new Items(null, null, null, stackSource, null, null));
     }
 
-    /**
-     * **材质每次渲染才算**：这一格的图标要跟着数据走时用它。
-     *
-     * <pre>{@code
-     * // 「图标」那一格显示的就是玩家当前选的材质
-     * b.symbol("icon").of(Items.of(ctx -> Items.resolveOr(draft(ctx).icon(), Material.PAPER)))
-     *         .ph("value", ctx -> draft(ctx).icon())
-     *         .onItemDrop((slot, ctx, dropped) -> setIcon(dropped.getType()));
-     * }</pre>
-     *
-     * <h2>为什么不是「往材质里写占位符」</h2>
-     * 名字与 lore 是文案，写 {@code {名字}} 天经地义；材质是物品的身份，而 {@link #of(String)} 的
-     * 「启动期解析、认不出来就报错」正是它最值钱的地方——让材质也走占位符，就等于把它推迟到运行期，
-     * 写错一个名字只会在玩家打开界面时变成一张纸。
-     * <p>
-     * <b>求值失败（返回 {@code null} 或抛异常）回落纸并记警告</b>，与占位符求值失败的处理一致：
-     * 一个写坏的取值函数不该让整个界面开不出来。
-     * <p>
-     * <b>配置文件里的 {@code material} 对这类格子不生效</b>（那一格的外观是数据，不是外观层）；
-     * 但 {@code name} / {@code lore} 照常可覆盖。
-     */
-    public static Builder of(java.util.function.Function<MenuContext, Material> materialSource) {
+    /** 动态材质：材质每次渲染按当前上下文求值。 */
+    public static Builder of(Function<MenuContext, Material> materialSource) {
         if (materialSource == null) {
             throw new MenuConfigException("材质取值函数是 null：静态材质请用 of(Material)");
         }
-        return new Builder(new Items(null, materialSource, null, null, null));
+        return new Builder(new Items(null, materialSource, null, null, null, null));
+    }
+
+    /**
+     * 自定义物品表达式入口：支持 SPI 前缀物品（如 {@code ce:pt:icon_vip}、{@code ia:...}）、
+     * 内置头颅（{@code head:{player}} / {@code head:<base64|url>}）以及 {@code vanilla:<material>}。
+     */
+    public static Builder ofCustom(String expr) {
+        if (StringUtil.isBlank(expr)) {
+            throw new MenuConfigException("自定义物品表达式不能为空");
+        }
+        return new Builder(new Items(null, null, null, null, expr.trim(), null));
     }
 
     /** 背景板：灰色玻璃板 + 一个空格名字。 */
@@ -162,59 +149,59 @@ public final class Items {
         return of(material).name(" ");
     }
 
-    /**
-     * 从一个**已有的物品定义**上继续改（配置层用它起步）。
-     * <p>
-     * 拿代码默认值当底、再按 yml 里写了什么逐项覆盖；「缺的字段回落默认值」因此不需要额外逻辑——
-     * 没被覆盖的字段本来就还是默认值。
-     */
+    /** 从一个已有的物品定义上继续修改（配置层覆盖用）。 */
     public static Builder basedOn(Items base) {
         return new Builder(base);
     }
 
     /**
-     * 合并：以 {@code defaults} 为底，把 {@code from} 上**显式设过**的字段叠上去。
-     * <p>
-     * 这是「配置优先于代码」这条规则的唯一实现点，也是材质覆盖能生效的原因——覆盖材质不是另起一个底，
-     * 而是「新材质 + 默认值的其余字段」。写成由一个静态方法统一合并，是为了避免「先换底再覆盖」
-     * 那类顺序陷阱：那种写法会在「同时改了材质和别的字段」时把新材质静默丢掉。
-     *
-     * @param defaults 代码默认值；{@code null} 时等价于没有底
-     * @param from     本次显式设过的字段
+     * 合并：以 {@code defaults} 为底，把 {@code from} 上显式设过的字段叠上去。
      */
     public static Items merge(Items defaults, Items from) {
+        if (from == null) {
+            return defaults;
+        }
         Items bottom = defaults;
         Items top = from;
-        // 材质只有**一个来源**：静态与动态是同一个槽的两种给法，一并取用，免得出现
-        // 「material() 说石头、materialFor() 说钻石」这种自相矛盾的一份定义
-        boolean topGivesMaterial = top.material != null || top.materialSource != null || top.stackSource != null;
+        boolean topGivesMaterial = top.material != null
+                || top.materialSource != null
+                || top.stack != null
+                || top.stackSource != null
+                || top.customExpr != null;
         Items merged = new Items(
                 topGivesMaterial ? top.material : (bottom == null ? null : bottom.material),
                 topGivesMaterial ? top.materialSource : (bottom == null ? null : bottom.materialSource),
-                top.stack != null ? top.stack : (bottom == null ? null : bottom.stack),
+                topGivesMaterial ? top.stack : (bottom == null ? null : bottom.stack),
                 topGivesMaterial ? top.stackSource : (bottom == null ? null : bottom.stackSource),
+                topGivesMaterial ? top.customExpr : (bottom == null ? null : bottom.customExpr),
                 top.configName != null ? top.configName : (bottom == null ? null : bottom.configName));
         merged.name = top.name != null ? top.name : (bottom == null ? null : bottom.name);
         merged.lore = top.lore != null ? top.lore : (bottom == null ? null : bottom.lore);
-        merged.amount = top.amount != 1 ? top.amount : (bottom == null ? 1 : bottom.amount);
+        merged.amount = top.amount != null ? top.amount : (bottom == null ? null : bottom.amount);
+        merged.amountPlaceholder = top.amountPlaceholder != null
+                ? top.amountPlaceholder : (bottom == null ? null : bottom.amountPlaceholder);
         merged.customModelData = top.customModelData != null
                 ? top.customModelData : (bottom == null ? null : bottom.customModelData);
-        merged.glow = top.glow || (bottom != null && bottom.glow);
+        merged.itemModel = top.itemModel != null ? top.itemModel : (bottom == null ? null : bottom.itemModel);
+        merged.hideTooltip = top.hideTooltip != null ? top.hideTooltip : (bottom == null ? null : bottom.hideTooltip);
+        merged.glow = top.glow != null ? top.glow : (bottom == null ? null : bottom.glow);
+        merged.unbreakable = top.unbreakable != null ? top.unbreakable : (bottom == null ? null : bottom.unbreakable);
+        merged.damage = top.damage != null ? top.damage : (bottom == null ? null : bottom.damage);
+        merged.color = top.color != null ? top.color : (bottom == null ? null : bottom.color);
+        merged.enchantments = mergeMap(bottom == null ? null : bottom.enchantments, top.enchantments);
+        merged.skull = top.skull != null ? top.skull : (bottom == null ? null : bottom.skull);
+        merged.potion = top.potion != null ? top.potion : (bottom == null ? null : bottom.potion);
+        merged.pdc = mergeMap(bottom == null ? null : bottom.pdc, top.pdc);
         merged.flags = top.flags != null ? top.flags : (bottom == null ? null : bottom.flags);
         merged.metaMutator = top.metaMutator != null
                 ? top.metaMutator : (bottom == null ? null : bottom.metaMutator);
-        merged.realItem = top.realItem || (bottom != null && bottom.realItem);
+        merged.realItem = top.realItem != null ? top.realItem : (bottom == null ? null : bottom.realItem);
         return merged;
     }
 
     // ---------- 材质解析（唯一实现） ----------
 
-    /**
-     * 材质名 → 材质；认不出来（含空值）返回 {@code null}。
-     * <p>
-     * 大小写不敏感：管理员手写 yml 时不会总记得全大写。它是唯一的解析实现——校验与渲染都走它，
-     * 两边各写一套的话，「校验说认得出来、渲染却退回纸」这种错迟早出现。
-     */
+    /** 材质名 → 材质；认不出来（含空值）返回 {@code null}。 */
     public static Material resolve(String name) {
         if (name == null || name.trim().isEmpty()) {
             return null;
@@ -222,23 +209,17 @@ public final class Items {
         try {
             return Material.matchMaterial(name.trim().toUpperCase(Locale.ROOT));
         } catch (RuntimeException malformed) {
-            // matchMaterial 对畸形名字会抛；这不值得把插件启用打断，按「认不出来」处理
             return null;
         }
     }
 
-    /** 解析材质名；认不出来退回 {@code fallback}——数据里的名字不该让界面开不出来。 */
+    /** 解析材质名；认不出来退回 {@code fallback}。 */
     public static Material resolveOr(String name, Material fallback) {
         Material material = resolve(name);
         return material == null ? fallback : material;
     }
 
-    /**
-     * 「未知材质」的改名建议。
-     * <p>
-     * <b>刻意不做完整的材质别名映射表</b>：那需要跟着每个服务端版本维护一份历史别名库，成本远大于收益。
-     * 这里只认几个跨版本改名里最常见、且**光看旧名字猜不出新名字**的，以及「只差一截」的近似名字。
-     */
+    /** 「未知材质」的改名建议。 */
     public static String suggest(String wrong) {
         if (wrong == null || wrong.trim().isEmpty()) {
             return "";
@@ -252,7 +233,6 @@ public final class Items {
         return guess == null ? "" : "（是否想写 " + guess + "?）";
     }
 
-    /** 跨版本改名：只放「光看旧名字猜不出新名字」的那几个。 */
     private static String renamed(String upper) {
         if ("GRASS".equals(upper)) {
             return "SHORT_GRASS";
@@ -272,7 +252,6 @@ public final class Items {
         return null;
     }
 
-    /** 在材质表里按「包含」找最短的近似名字。 */
     private static String closest(String upper) {
         String best = null;
         for (Material candidate : Material.values()) {
@@ -280,7 +259,6 @@ public final class Items {
             if (!candidateName.contains(upper)) {
                 continue;
             }
-            // 不加这层排序的话，GRASS 会先撞上 GRASS_BLOCK，而 SHORT_GRASS 才是想说的那个
             if (best == null || candidateName.length() < best.length()) {
                 best = candidateName;
             }
@@ -290,36 +268,28 @@ public final class Items {
 
     // ---------- 读取（配置层与渲染层用） ----------
 
-    /** 静态材质；由 {@link #of(ItemStack)} 与 {@link #of(java.util.function.Function)} 造的返回 {@code null}。 */
     public Material material() {
         return material;
     }
 
-    /** 材质是不是「每次渲染才算」（{@link #of(java.util.function.Function)} 或 {@link #ofStack}）。配置文件据此不覆盖材质。 */
     public boolean dynamicMaterial() {
         return materialSource != null || stackSource != null;
     }
 
-    /** 是否由 {@link #ofStack(java.util.function.Function)} 动态构造成品物品。 */
     public boolean dynamicStack() {
         return stackSource != null;
     }
 
-    /**
-     * 这一次渲染该用哪个材质：静态材质的格子原样返回，动态材质的格子在这里求值。
-     * <p>
-     * <b>静态优先</b>：两种来源只会有一个有值（{@link #merge} 保证），万一都设了，静态的那个说了算——
-     * 「配置里写了材质就钉住它」是可预期的，反过来则是「改了配置却没反应」。
-     * <p>
-     * 求值返回 {@code null} 或抛异常一律回落纸并记警告——与占位符求值失败的处理一致：
-     * 一个写坏的取值函数不该让整个界面开不出来。
-     */
+    /** 自定义物品表达式（由 {@link #ofCustom(String)} 构造时非空）。 */
+    public String customExpr() {
+        return customExpr;
+    }
+
     public Material materialFor(MenuContext ctx) {
         if (material != null) {
             return material;
         }
         if (materialSource == null) {
-            // of(ItemStack)：没有材质可言（渲染走的是 rawStack 那条路）
             return null;
         }
         try {
@@ -327,19 +297,17 @@ public final class Items {
             if (resolved != null) {
                 return resolved;
             }
-            cn.yvmou.ylib.menu.internal.MenuLog.warn("动态材质返回了 null，先用纸顶上");
+            MenuLog.warn("动态材质返回了 null，先用纸顶上");
         } catch (RuntimeException failure) {
-            cn.yvmou.ylib.menu.internal.MenuLog.warn("动态材质求值失败：" + failure);
+            MenuLog.warn("动态材质求值失败：" + failure);
         }
         return Material.PAPER;
     }
 
-    /** yml 里写的那串材质名；由 {@link #of(Material)} 造的返回 {@code null}。 */
     public String configName() {
         return configName;
     }
 
-    /** 直接接管的成品物品；不是这条路径构造的返回 {@code null}。 */
     public ItemStack rawStack() {
         return stack;
     }
@@ -348,20 +316,75 @@ public final class Items {
         return name;
     }
 
-    public java.util.List<String> lore() {
+    public List<String> lore() {
         return lore;
     }
 
     public int amount() {
-        return amount;
+        return amount == null ? 1 : amount.intValue();
+    }
+
+    public String amountPlaceholder() {
+        return amountPlaceholder;
     }
 
     public Integer customModelData() {
         return customModelData;
     }
 
+    public String itemModel() {
+        return itemModel;
+    }
+
+    public boolean hideTooltip() {
+        return Boolean.TRUE.equals(hideTooltip);
+    }
+
+    /** 显式设置的隐藏提示开关；未设置返回 {@code null}（供内部渲染层区分是否覆盖）。 */
+    public Boolean hideTooltipFlag() {
+        return hideTooltip;
+    }
+
     public boolean glowing() {
+        return Boolean.TRUE.equals(glow);
+    }
+
+    /** 显式设置的附魔光效开关；未设置返回 {@code null}。 */
+    public Boolean glowFlag() {
         return glow;
+    }
+
+    public boolean unbreakable() {
+        return Boolean.TRUE.equals(unbreakable);
+    }
+
+    /** 显式设置的无法破坏开关；未设置返回 {@code null}。 */
+    public Boolean unbreakableFlag() {
+        return unbreakable;
+    }
+
+    public Integer damage() {
+        return damage;
+    }
+
+    public Integer color() {
+        return color;
+    }
+
+    public Map<String, Integer> enchantments() {
+        return enchantments == null ? Collections.<String, Integer>emptyMap() : enchantments;
+    }
+
+    public String skull() {
+        return skull;
+    }
+
+    public String potion() {
+        return potion;
+    }
+
+    public Map<String, String> pdc() {
+        return pdc == null ? Collections.<String, String>emptyMap() : pdc;
     }
 
     public ItemFlag[] itemFlags() {
@@ -374,7 +397,7 @@ public final class Items {
 
     /** 是否声明为真实展示物品（渲染静态槽时跳过 {@link #UI_ITEM_KEY} 控件标记）。 */
     public boolean isRealItem() {
-        return realItem;
+        return Boolean.TRUE.equals(realItem);
     }
 
     /**
@@ -397,7 +420,6 @@ public final class Items {
         try {
             stack.setItemMeta(meta);
         } catch (RuntimeException ignored) {
-            // 无真实 ItemFactory 的离线单测环境忽略
         }
         return stack;
     }
@@ -432,115 +454,207 @@ public final class Items {
         return pdc != null && pdc.has(UI_ITEM_KEY, PersistentDataType.BYTE);
     }
 
-    /**
-     * 渲染成一个全新的 {@link ItemStack}。
-     * <p>
-     * <b>每次调用都必须产出新实例</b>：{@code ItemStack} 与 {@code ItemMeta} 可变，把构建期的实例缓存后
-     * 塞给多个玩家，会让 A 玩家看到的 lore 变成 B 玩家的数值、甚至附魔互相污染。这也是占位符必须在
-     * 「打开时」而不是「构建期」求值的原因。
-     *
-     * @param displayName 已求值 / 已替换占位符的名字；{@code null} 表示不设
-     * @param displayLore 已求值 / 已替换占位符的 lore
-     */
-    public ItemStack render(String displayName, java.util.List<String> displayLore) {
-        return render(null, displayName, displayLore);
+    // ---------- 渲染 ----------
+
+    /** 渲染成一个全新的 {@link ItemStack}（无上下文快捷入口）。 */
+    public ItemStack render(String displayName, List<String> displayLore) {
+        return render(null, displayName, displayLore, null);
+    }
+
+    /** 带上下文的渲染（自动沿用 {@link MenuContext#plugin()} 对应的 SPI）。 */
+    public ItemStack render(MenuContext ctx, String displayName, List<String> displayLore) {
+        return render(ctx, displayName, displayLore, ctx == null ? null : ctx.plugin());
     }
 
     /**
-     * 带上下文的渲染：动态材质（{@link #of(java.util.function.Function)}）在这里取到「这次该用哪个材质」。
-     * <p>
-     * 渲染期从容器里取物品的地方（{@code MenuView}）走这个重载；{@link Builder#stack()} 那种
-     * 「就地要一个成品」的场景没有上下文，走上面那个（动态材质会求值成纸并记警告）。
+     * 完整渲染入口：支持按插件隔离的 {@link MenuSpiRegistry}（自定义物品、文本渲染器）与全部富属性。
+     * 未注册自定义文本渲染器时直接走 3 参 {@link MenuItems#render} / {@link MenuItems#decorate}，
+     * 完整保持既有渲染行为与静态 mock 测试兼容性。
      */
-    public ItemStack render(MenuContext ctx, String displayName, java.util.List<String> displayLore) {
+    public ItemStack render(MenuContext ctx, String displayName, List<String> displayLore, Plugin plugin) {
+        Plugin effectivePlugin = plugin != null ? plugin : (ctx == null ? null : ctx.plugin());
+        Player viewer = ctx == null ? null : ctx.viewer();
+        MenuTextRenderer customRenderer = MenuSpiRegistry.customTextRenderer(effectivePlugin);
+
         ItemStack built;
-        if (stackSource != null) {
+        boolean skullApplied = false;
+        if (customExpr != null) {
+            ItemStack resolved = MenuSpiRegistry.resolveItem(effectivePlugin, customExpr, ctx);
+            if (resolved == null) {
+                MenuLog.warn(effectivePlugin, "自定义物品 '" + customExpr + "' 解析失败，先用纸顶上");
+                resolved = new ItemStack(Material.PAPER);
+            }
+            built = decorateWith(resolved, displayName, displayLore, viewer, customRenderer);
+        } else if (stackSource != null) {
             ItemStack resolved = null;
             try {
                 resolved = stackSource.apply(ctx);
             } catch (RuntimeException failure) {
-                cn.yvmou.ylib.menu.internal.MenuLog.warn("动态物品求值失败：" + failure);
+                MenuLog.warn(effectivePlugin, "动态物品求值失败：" + failure);
             }
             if (resolved == null) {
-                cn.yvmou.ylib.menu.internal.MenuLog.warn("动态物品返回了 null，先用纸顶上");
+                MenuLog.warn(effectivePlugin, "动态物品返回了 null，先用纸顶上");
                 resolved = new ItemStack(Material.PAPER);
             }
-            built = cn.yvmou.ylib.menu.internal.MenuItems.decorate(resolved, displayName, displayLore);
+            built = decorateWith(resolved, displayName, displayLore, viewer, customRenderer);
         } else if (stack != null) {
-            built = cn.yvmou.ylib.menu.internal.MenuItems.decorate(stack, displayName, displayLore);
+            built = decorateWith(stack, displayName, displayLore, viewer, customRenderer);
+        } else if (material == null && materialSource == null && !StringUtil.isBlank(skull)) {
+            String expandedSkull = ctx == null ? skull : ctx.resolveText(skull);
+            ItemStack head = MenuItems.resolveHead(expandedSkull);
+            built = decorateWith(head, displayName, displayLore, viewer, customRenderer);
+            skullApplied = true;
         } else {
-            built = cn.yvmou.ylib.menu.internal.MenuItems.render(materialFor(ctx), displayName, displayLore);
+            Material resolvedMat = materialFor(ctx);
+            if (resolvedMat == null && !StringUtil.isBlank(skull)) {
+                resolvedMat = Material.PLAYER_HEAD;
+            }
+            built = renderWith(resolvedMat, displayName, displayLore, viewer, customRenderer);
         }
-        if (customModelData != null) {
-            ItemMeta meta = built.getItemMeta();
-            if (meta != null) {
-                meta.setCustomModelData(customModelData);
-                built.setItemMeta(meta);
+
+        if (built == null) {
+            return null;
+        }
+
+        Integer resolvedAmount = resolveAmount(ctx);
+        if (resolvedAmount != null) {
+            int maxStack = Math.max(1, built.getMaxStackSize());
+            built.setAmount(Math.max(1, Math.min(resolvedAmount.intValue(), maxStack)));
+        }
+
+        if (hasExtraMeta(skullApplied)) {
+            if (skullApplied) {
+                MenuItems.applyExtraMeta(built, this, ctx, effectivePlugin, true);
+            } else {
+                MenuItems.applyExtraMeta(built, this, ctx, effectivePlugin);
             }
         }
-        if (amount != 1) {
-            built.setAmount(Math.max(1, Math.min(amount, Math.max(1, built.getMaxStackSize()))));
-        }
-        if (flags != null && flags.length > 0) {
-            ItemMeta meta = built.getItemMeta();
-            if (meta != null) {
-                meta.addItemFlags(flags);
-                built.setItemMeta(meta);
-            }
-        }
+
         if (metaMutator != null) {
-            ItemMeta meta = built.getItemMeta();
-            if (meta != null) {
-                metaMutator.accept(meta);
-                built.setItemMeta(meta);
+            try {
+                ItemMeta meta = built.getItemMeta();
+                if (meta != null) {
+                    metaMutator.accept(meta);
+                    built.setItemMeta(meta);
+                }
+            } catch (RuntimeException ignored) {
             }
         }
-        if (glow) {
-            built = cn.yvmou.ylib.menu.internal.MenuItems.glow(built);
+
+        if (Boolean.TRUE.equals(glow)) {
+            built = MenuItems.glow(built);
         }
         return built;
     }
 
+    private static ItemStack renderWith(Material material, String displayName, List<String> displayLore,
+                                        Player viewer, MenuTextRenderer customRenderer) {
+        if (customRenderer == null) {
+            return MenuItems.render(material, displayName, displayLore);
+        }
+        return MenuItems.render(material, displayName, displayLore, viewer, customRenderer);
+    }
+
+    private static ItemStack decorateWith(ItemStack source, String displayName, List<String> displayLore,
+                                          Player viewer, MenuTextRenderer customRenderer) {
+        if (customRenderer == null) {
+            return MenuItems.decorate(source, displayName, displayLore);
+        }
+        return MenuItems.decorate(source, displayName, displayLore, viewer, customRenderer);
+    }
+
+    private Integer resolveAmount(MenuContext ctx) {
+        if (!StringUtil.isBlank(amountPlaceholder)) {
+            String expanded = ctx == null ? amountPlaceholder : ctx.resolveText(amountPlaceholder);
+            if (!StringUtil.isBlank(expanded)) {
+                String trimmed = expanded.trim();
+                try {
+                    return Integer.valueOf(Integer.parseInt(trimmed));
+                } catch (NumberFormatException notInt) {
+                    try {
+                        return Integer.valueOf((int) Math.floor(Double.parseDouble(trimmed)));
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+        }
+        if (amount != null && amount.intValue() != 1) {
+            return amount;
+        }
+        if (amount != null && (stack != null || stackSource != null || customExpr != null)) {
+            return amount;
+        }
+        return null;
+    }
+
+    private boolean hasExtraMeta(boolean skipSkull) {
+        return customModelData != null
+                || !StringUtil.isBlank(itemModel)
+                || hideTooltip != null
+                || Boolean.FALSE.equals(glow)
+                || unbreakable != null
+                || damage != null
+                || color != null
+                || (enchantments != null && !enchantments.isEmpty())
+                || (!skipSkull && !StringUtil.isBlank(skull))
+                || !StringUtil.isBlank(potion)
+                || (pdc != null && !pdc.isEmpty())
+                || (flags != null && flags.length > 0);
+    }
+
+    private static <K, V> Map<K, V> mergeMap(Map<K, V> bottom, Map<K, V> top) {
+        boolean hasBottom = bottom != null && !bottom.isEmpty();
+        boolean hasTop = top != null && !top.isEmpty();
+        if (!hasBottom && !hasTop) {
+            return null;
+        }
+        Map<K, V> merged = new LinkedHashMap<K, V>();
+        if (hasBottom) {
+            merged.putAll(bottom);
+        }
+        if (hasTop) {
+            merged.putAll(top);
+        }
+        return Collections.unmodifiableMap(merged);
+    }
+
     /**
-     * 链式构建器：记录**显式设过**的字段，{@link #build()} 时再落到 {@link Items} 上。
-     * <p>
-     * 「显式设过」这件事必须记在 builder 自己的字段里（{@code null} = 没设过），不能塞进 {@link Items}
-     * 用哨兵表示——yml 合并要能区分「我没设过 name」与「我把 name 设成了空串」。
+     * 链式构建器：记录显式设过的字段，{@link #build()} 时再落到 {@link Items} 上。
      */
     public static final class Builder {
 
-        /** 作为默认值的底；{@code null} 表示没有底（全部由本 builder 给出）。 */
         private final Items base;
 
         private String name;
-        private java.util.List<String> lore;
-        private int amount = 1;
+        private List<String> lore;
+        private Integer amount;
+        private String amountPlaceholder;
         private Integer customModelData;
-        private boolean glow;
+        private String itemModel;
+        private Boolean hideTooltip;
+        private Boolean glow;
+        private Boolean unbreakable;
+        private Integer damage;
+        private Integer color;
+        private Map<String, Integer> enchantments;
+        private String skull;
+        private String potion;
+        private Map<String, String> pdc;
         private ItemFlag[] flags;
         private Consumer<ItemMeta> metaMutator;
-        private boolean realItem;
+        private Boolean realItem;
 
         private Builder(Items items) {
             this.base = items;
         }
 
-        /** 显示名，支持 {@code &} 色码与 {@code {名字}} 占位符。 */
+        /** 显示名，支持 MiniMessage、{@code &} 色码与 {@code {名字}} 占位符。 */
         public Builder name(String legacyText) {
             this.name = legacyText;
             return this;
         }
 
-        /**
-         * 覆盖材质（配置里改了 {@code material} 时用）。
-         * <p>
-         * 只能用在**按材质构造**的 builder 上：由 {@link #of(ItemStack)} 接管的成品物品没有材质可换，
-         * 调用它当场抛——那比静默忽略好，因为「改了配置却没反应」是最难查的一类问题。
-         * 传入 {@code null} 表示「不覆盖」，保持原材质。
-         * <p>
-         * 动态材质（{@link #of(java.util.function.Function)}）的格子不会走到这里：配置里的 {@code material}
-         * 对它不生效（那一格的外观是数据），配置层会记一条警告说明这件事。
-         */
+        /** 覆盖材质（仅适用于按材质构造的 builder）。 */
         public Builder material(Material replacement) {
             if (replacement == null) {
                 return this;
@@ -548,98 +662,200 @@ public final class Items {
             if (base == null || base.stack != null || base.stackSource != null) {
                 throw new MenuConfigException("这是 of(ItemStack) / ofStack 接管的成品物品，没有材质可以覆盖");
             }
-            return new Builder(new Items(replacement, null, null, null, replacement.name()));
+            return new Builder(new Items(replacement, null, null, null, null, replacement.name()));
         }
 
         /** lore，每个参数一行；元素内含 {@code \n} 也当换行，空串是空行。 */
         public Builder lore(String... legacyLines) {
             this.lore = legacyLines == null || legacyLines.length == 0
-                    ? null : java.util.Arrays.asList(legacyLines);
+                    ? null : Collections.unmodifiableList(new ArrayList<String>(Arrays.asList(legacyLines)));
             return this;
         }
 
-        /** 数量；会自动夹在堆叠上限内（可用来显示进度 3/64）。 */
+        /** lore 列表重载。 */
+        public Builder lore(List<String> legacyLines) {
+            this.lore = legacyLines == null
+                    ? null : Collections.unmodifiableList(new ArrayList<String>(legacyLines));
+            return this;
+        }
+
+        /** 数量；渲染时会自动夹在堆叠上限内。 */
         public Builder amount(int amount) {
-            this.amount = amount;
+            this.amount = Integer.valueOf(amount);
             return this;
         }
 
-        /** CustomModelData（1.20.1 存在且未废弃的 Integer 版；组件版是 1.20.5+，本库不用）。 */
+        /** 动态数量占位符表达式（如 {@code "{arg.count}"} 或 {@code "%player_level%"}）。 */
+        public Builder amountPlaceholder(String placeholder) {
+            this.amountPlaceholder = placeholder;
+            return this;
+        }
+
+        /** CustomModelData 整数值。 */
         public Builder customModelData(int value) {
             this.customModelData = Integer.valueOf(value);
             return this;
         }
 
-        /** 附魔光效（附魔 + 隐藏附魔行）：表达「已选中 / 可用」最直观的写法。 */
-        public Builder glow(boolean glow) {
-            this.glow = glow;
+        /** 1.21.4+ 自定义物品模型键（如 {@code "pt:gui/shop_btn"}）；旧版本平滑忽略。 */
+        public Builder itemModel(String itemModel) {
+            this.itemModel = itemModel;
             return this;
         }
 
-        /** 手动指定要隐藏的物品标记（附魔行、属性行、药水效果……）。 */
+        /** 1.20.5+ 隐藏整个悬浮提示框（背景板常用）；旧版本平滑忽略。 */
+        public Builder hideTooltip(boolean hideTooltip) {
+            this.hideTooltip = Boolean.valueOf(hideTooltip);
+            return this;
+        }
+
+        /** 附魔光效（1.20.5+ 优先走 glint override，旧版走隐藏附魔）。 */
+        public Builder glow(boolean glow) {
+            this.glow = Boolean.valueOf(glow);
+            return this;
+        }
+
+        /** 是否无法破坏。 */
+        public Builder unbreakable(boolean unbreakable) {
+            this.unbreakable = Boolean.valueOf(unbreakable);
+            return this;
+        }
+
+        /** 物品损毁值 / 耐久损耗（{@code Damageable#setDamage}）。 */
+        public Builder damage(int damage) {
+            this.damage = Integer.valueOf(damage);
+            return this;
+        }
+
+        /** RGB 颜色值（皮革装备 / 药水 / 地图有效）。 */
+        public Builder color(int rgb) {
+            this.color = Integer.valueOf(rgb & 0xFFFFFF);
+            return this;
+        }
+
+        /** 追加一条附魔（支持命名空间键如 {@code "minecraft:sharpness"} 或短名 {@code "sharpness"}）。 */
+        public Builder enchant(String enchantment, int level) {
+            if (!StringUtil.isBlank(enchantment)) {
+                if (this.enchantments == null) {
+                    this.enchantments = new LinkedHashMap<String, Integer>();
+                }
+                this.enchantments.put(enchantment.trim(), Integer.valueOf(level));
+            }
+            return this;
+        }
+
+        /** 批量追加附魔。 */
+        public Builder enchantments(Map<String, Integer> map) {
+            if (map != null && !map.isEmpty()) {
+                for (Map.Entry<String, Integer> entry : map.entrySet()) {
+                    if (entry.getValue() != null) {
+                        enchant(entry.getKey(), entry.getValue().intValue());
+                    }
+                }
+            }
+            return this;
+        }
+
+        /** 玩家头颅材质（玩家名、{@code {player}}、UUID、皮肤 URL 或 Base64）。 */
+        public Builder skull(String skull) {
+            this.skull = skull;
+            return this;
+        }
+
+        /** 基础药水类型（如 {@code "HEALING"} / {@code "STRONG_HEALING"} / {@code "SPEED"}）。 */
+        public Builder potion(String potionType) {
+            this.potion = potionType;
+            return this;
+        }
+
+        /** 写入字符串类型 PDC 键值对。 */
+        public Builder pdc(String key, String value) {
+            if (!StringUtil.isBlank(key)) {
+                if (this.pdc == null) {
+                    this.pdc = new LinkedHashMap<String, String>();
+                }
+                this.pdc.put(key.trim(), value == null ? "" : value);
+            }
+            return this;
+        }
+
+        /** 批量写入字符串类型 PDC 键值对。 */
+        public Builder pdc(Map<String, String> entries) {
+            if (entries != null && !entries.isEmpty()) {
+                for (Map.Entry<String, String> entry : entries.entrySet()) {
+                    pdc(entry.getKey(), entry.getValue());
+                }
+            }
+            return this;
+        }
+
+        /** 手动指定要隐藏的物品标记。 */
         public Builder flags(ItemFlag... flags) {
             this.flags = flags == null ? null : flags.clone();
             return this;
         }
 
-        /**
-         * 逃生舱：需要用到本库没暴露的新 API（1.20.5+ 的组件能力等）时自己写。
-         * <p>
-         * 明确一点：<b>这属于调用方自己承担的版本风险</b>——里面的调用会在哪个版本可用由你负责。
-         * 留这个口子好过框架为了「兼容」而拒绝一切新 API。
-         */
+        /** 逃生舱：直接对渲染后的 {@link ItemMeta} 做自定义修改。 */
         public Builder meta(Consumer<ItemMeta> mutator) {
             this.metaMutator = mutator;
             return this;
         }
 
-        /**
-         * 声明本槽渲染的是需要保留完整物品语义的真实展示物品（跳过菜单自动写入 {@link #UI_ITEM_KEY} 标记）。
-         */
+        /** 声明本槽渲染的是需要保留完整物品语义的真实展示物品（跳过 {@link #UI_ITEM_KEY} 标记）。 */
         public Builder realItem() {
-            this.realItem = true;
+            this.realItem = Boolean.TRUE;
             return this;
         }
 
-        /**
-         * 合成最终物品：**本次显式设过的字段**优先，其余回落到 {@code defaults}。
-         * <p>
-         * 配置层的收尾一步：{@code Items.merge(代码默认值, builder.build())}。
-         */
+        /** 显式设置是否跳过 {@link #UI_ITEM_KEY} 控件标记。 */
+        public Builder realItem(boolean realItem) {
+            this.realItem = Boolean.valueOf(realItem);
+            return this;
+        }
+
+        /** 合成最终物品：本次显式设过的字段优先，其余回落到 {@code defaults}。 */
         public Items resolve(Items defaults) {
             return Items.merge(defaults, build());
         }
 
-        /**
-         * 合成最终物品，以构造时的底为默认值（{@code of(...)} 那条路径用）。
-         */
+        /** 合成最终物品，以构造时的底为默认值。 */
         public Items resolve() {
             return Items.merge(base, build());
         }
 
-        /**
-         * 把「默认底 + 本次显式设过的字段」合成一个不可变的 {@link Items}。
-         */
+        /** 把「默认底 + 本次显式设过的字段」合成一个不可变的 {@link Items}。 */
         public Items build() {
             Items merged = new Items(
                     base == null ? null : base.material,
                     base == null ? null : base.materialSource,
                     base == null ? null : base.stack,
                     base == null ? null : base.stackSource,
+                    base == null ? null : base.customExpr,
                     base == null ? null : base.configName);
             merged.name = name != null ? name : (base == null ? null : base.name);
             merged.lore = lore != null ? lore : (base == null ? null : base.lore);
-            merged.amount = amount != 1 ? amount : (base == null ? 1 : base.amount);
+            merged.amount = amount != null ? amount : (base == null ? null : base.amount);
+            merged.amountPlaceholder = amountPlaceholder != null
+                    ? amountPlaceholder : (base == null ? null : base.amountPlaceholder);
             merged.customModelData = customModelData != null
                     ? customModelData : (base == null ? null : base.customModelData);
-            merged.glow = glow || (base != null && base.glow);
+            merged.itemModel = itemModel != null ? itemModel : (base == null ? null : base.itemModel);
+            merged.hideTooltip = hideTooltip != null ? hideTooltip : (base == null ? null : base.hideTooltip);
+            merged.glow = glow != null ? glow : (base == null ? null : base.glow);
+            merged.unbreakable = unbreakable != null ? unbreakable : (base == null ? null : base.unbreakable);
+            merged.damage = damage != null ? damage : (base == null ? null : base.damage);
+            merged.color = color != null ? color : (base == null ? null : base.color);
+            merged.enchantments = mergeMap(base == null ? null : base.enchantments, enchantments);
+            merged.skull = skull != null ? skull : (base == null ? null : base.skull);
+            merged.potion = potion != null ? potion : (base == null ? null : base.potion);
+            merged.pdc = mergeMap(base == null ? null : base.pdc, pdc);
             merged.flags = flags != null ? flags : (base == null ? null : base.flags);
             merged.metaMutator = metaMutator != null ? metaMutator : (base == null ? null : base.metaMutator);
-            merged.realItem = realItem || (base != null && base.realItem);
+            merged.realItem = realItem != null ? realItem : (base == null ? null : base.realItem);
             return merged;
         }
 
-        /** 渲染为成品 ItemStack：名字与 lore 用定义里这份（调用方已把占位符求值好）。 */
+        /** 渲染为成品 ItemStack：名字与 lore 用定义里这份。 */
         public ItemStack stack() {
             Items items = build();
             return items.render(items.name(), items.lore());

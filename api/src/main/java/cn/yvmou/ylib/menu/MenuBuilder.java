@@ -2,28 +2,19 @@ package cn.yvmou.ylib.menu;
 
 import cn.yvmou.ylib.menu.internal.LayoutParser;
 import cn.yvmou.ylib.menu.internal.SymbolState;
+import cn.yvmou.ylib.menu.spi.MenuBackground;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
- * 声明式构建器：{@code declare(MenuBuilder b)} 里用它把布局里的符号一个个说清楚。
- *
- * <h2>槽位归属的判定顺序</h2>
- * <ol>
- *   <li>被任一符号占据的槽位 → 用该符号的物品；</li>
- *   <li>其余槽位 → 用 {@link #fillEmpty} 的物品；</li>
- *   <li>没设 {@code fillEmpty} → 留空（空气）。</li>
- * </ol>
- * <b>{@code fillEmpty} 的填充物不参与点击派发</b>（没有符号就没有回调），点它等同于点到空槽。
- * 想让边框可点击，就老实用 {@code #} 声明成符号——这也正是「显式符号」与「兜底填充」要并存、
- * 而不是二选一的原因。
- *
- * <h2>为什么符号只能声明一次</h2>
- * {@link #symbol(String)} 调第二次会当场抛。同一个符号对应多个物品没有任何合理解释，
- * 而它的表现（后写的覆盖先写的、或者按调用顺序碰运气）在玩家那里是「这个按钮有时候是另一个东西」。
+ * 声明式构建器：{@code declare(MenuBuilder b)} 里用它把布局里的符号、多容器/多布局参数与事件说清楚。
  */
 public final class MenuBuilder {
 
@@ -42,6 +33,20 @@ public final class MenuBuilder {
     private OpenHandler openHandler;
     private CloseHandler closeHandler;
 
+    // ---------- Menu v2 元数据 ----------
+
+    private MenuContainerType containerType;
+    private List<String[]> layouts;
+    private MenuBackground background;
+    private List<String> titleFrames;
+    private String bedrockTitle;
+    private Integer titleUpdateTicks;
+    private Integer defaultUpdateTicks;
+    private MenuEventSpec events;
+    private Map<String, String> defaultArgs;
+    private Long sessionTtl;
+    private boolean allowUndefinedDotAsEmpty;
+
     /** 由 {@code Menus.register} 创建。 */
     public MenuBuilder() {
     }
@@ -58,21 +63,13 @@ public final class MenuBuilder {
         return symbol(name, name);
     }
 
-    /** 声明符号并显式指定配置键：布局里叫 {@code name}，yml 覆盖时叫 {@code configKey}（单字符平铺符号想要可读键时用）。 */
+    /** 声明符号并显式指定配置键：布局里叫 {@code name}，yml 覆盖时叫 {@code configKey}。 */
     public SymbolBinder symbol(char symbol, String configKey) {
         return symbol(String.valueOf(symbol), configKey);
     }
 
     public SymbolBinder symbol(String name, String configKey) {
-        if (name == null || name.isEmpty()) {
-            throw new MenuConfigException("符号名不能为空");
-        }
-        if (name.indexOf('`') >= 0) {
-            throw new MenuConfigException("符号名不能含反引号：" + name + "（反引号是布局表的词法边界）");
-        }
-        if (configKey == null || configKey.trim().isEmpty()) {
-            throw new MenuConfigException("符号 '" + name + "' 的配置键不能为空");
-        }
+        validateSymbol(name, configKey);
         SymbolState existing = symbols.get(name);
         if (existing != null) {
             throw new MenuConfigException("符号 '" + name + "' 被重复声明");
@@ -82,16 +79,41 @@ public final class MenuBuilder {
         return new SymbolBinder(state);
     }
 
-    // ---------- 兜底与策略 ----------
-
     /**
-     * 所有**未被符号占用**的槽位的兜底物品。
-     * <p>
-     * 不设就留空。空槽不处理在视觉上就是破绽（边框缺一格、菜单看起来没画完），
-     * 而「铺一层黑玻璃板」的写法几乎每个菜单都要写一遍，所以它是框架提供的标准件。
-     * <p>
-     * 只允许调一次：一个菜单只有一种兜底外观。
+     * 声明额外静态符号（供混合模式 YAML 补充未在代码 {@code declare()} 中声明的符号使用）。
+     * 若符号已存在则返回对应绑定器；新建时自动标记为 YAML 声明符号（不触发代码缺失补齐）。
      */
+    public SymbolBinder extraSymbol(String name) {
+        return extraSymbol(name, name);
+    }
+
+    public SymbolBinder extraSymbol(String name, String configKey) {
+        validateSymbol(name, configKey);
+        SymbolState existing = symbols.get(name);
+        if (existing != null) {
+            return new SymbolBinder(existing);
+        }
+        SymbolState state = new SymbolState(name, configKey);
+        state.yamlDeclared(true);
+        symbols.put(name, state);
+        return new SymbolBinder(state);
+    }
+
+    private static void validateSymbol(String name, String configKey) {
+        if (name == null || name.isEmpty()) {
+            throw new MenuConfigException("符号名不能为空");
+        }
+        if (name.indexOf('`') >= 0) {
+            throw new MenuConfigException("符号名不能含反引号：" + name + "（反引号是布局表的词法边界）");
+        }
+        if (configKey == null || configKey.trim().isEmpty()) {
+            throw new MenuConfigException("符号 '" + name + "' 的配置键不能为空");
+        }
+    }
+
+    // ---------- 兜底、策略与 v2 元数据 ----------
+
+    /** 所有未被符号占用的槽位的兜底物品；只允许设置一次。 */
     public void fillEmpty(Items.Builder item) {
         if (item == null) {
             throw new MenuConfigException("fillEmpty(...) 传了 null");
@@ -102,7 +124,13 @@ public final class MenuBuilder {
         this.filler = item.build();
     }
 
-    /** 事件策略；默认 {@link Interaction#READ_ONLY}，显式写出只是为了让读代码的人看到这个决定。 */
+    /** 允许配置层覆盖兜底填充物（不触发重复设置报错）。 */
+    public MenuBuilder overrideFiller(Items filler) {
+        this.filler = filler;
+        return this;
+    }
+
+    /** 事件策略；默认 {@link Interaction#READ_ONLY}。 */
     public void interaction(Interaction mode) {
         if (mode == null) {
             throw new MenuConfigException("interaction(...) 传了 null");
@@ -110,15 +138,7 @@ public final class MenuBuilder {
         this.interaction = mode;
     }
 
-    /**
-     * 把 {@code refresh()} 推迟到下一 tick 执行。
-     * <p>
-     * 默认 {@code false}：点了按钮就地重画，玩家立刻看到结果。置 {@code true} 时多次
-     * {@code refresh()} 会被合并成一次，适合「一次点击引发一批数据变化」的界面。
-     * <p>
-     * {@link Interaction#ALLOW_MOVE} 下必须保持 {@code false}（校验期会拦）：允许整理时玩家可能正在
-     * 拖一叠物品，下一 tick 重画会把光标上的那一叠弄丢。
-     */
+    /** 把 {@code refresh()} 推迟到下一 tick 执行。 */
     public void delayedRefresh(boolean enabled) {
         this.delayedRefresh = enabled;
     }
@@ -133,59 +153,199 @@ public final class MenuBuilder {
         this.closeHandler = handler;
     }
 
-    // ---------- 构建 ----------
+    /** 设置容器类型（覆盖 {@link MenuTemplate#containerType()}）。 */
+    public MenuBuilder containerType(MenuContainerType type) {
+        this.containerType = type;
+        return this;
+    }
 
-    /**
-     * 用模板自己声明的布局构建（{@link MenuTemplate#layout()}）。
-     * <p>
-     * 配置文件里的 {@code layout} 走另一个重载——布局可以来自 yml，但**由谁来解析仍然只有这一处**，
-     * 因此「布局写错」的报错与校验两边完全一致。
-     */
-    public MenuDefinition build(MenuTemplate template, MenuConfig config) {
-        return build(template, config, template.layout());
+    /** 设置多布局页（覆盖 {@link MenuTemplate#layouts()}）。 */
+    public MenuBuilder layouts(List<String[]> layouts) {
+        if (layouts == null || layouts.isEmpty()) {
+            this.layouts = null;
+        } else {
+            List<String[]> copy = new ArrayList<String[]>(layouts.size());
+            for (String[] page : layouts) {
+                if (page != null) {
+                    copy.add(page.clone());
+                }
+            }
+            this.layouts = copy.isEmpty() ? null : copy;
+        }
+        return this;
+    }
+
+    /** 设置多布局页（可变参数重载）。 */
+    public MenuBuilder layouts(String[]... layouts) {
+        if (layouts == null || layouts.length == 0) {
+            this.layouts = null;
+            return this;
+        }
+        return layouts(Arrays.asList(layouts));
+    }
+
+    /** 设置菜单位图底板规格。 */
+    public MenuBuilder background(MenuBackground background) {
+        this.background = background;
+        return this;
+    }
+
+    /** 设置标题动画帧列表。 */
+    public MenuBuilder titleFrames(List<String> titleFrames) {
+        if (titleFrames == null || titleFrames.isEmpty()) {
+            this.titleFrames = null;
+        } else {
+            this.titleFrames = new ArrayList<String>(titleFrames);
+        }
+        return this;
+    }
+
+    /** 设置标题动画帧（可变参数重载）。 */
+    public MenuBuilder titleFrames(String... titleFrames) {
+        if (titleFrames == null || titleFrames.length == 0) {
+            this.titleFrames = null;
+            return this;
+        }
+        return titleFrames(Arrays.asList(titleFrames));
+    }
+
+    /** 设置基岩版回退标题。 */
+    public MenuBuilder bedrockTitle(String bedrockTitle) {
+        this.bedrockTitle = bedrockTitle;
+        return this;
+    }
+
+    /** 设置标题定时刷新周期（tick）。 */
+    public MenuBuilder titleUpdate(int ticks) {
+        this.titleUpdateTicks = Integer.valueOf(Math.max(0, ticks));
+        return this;
+    }
+
+    /** 设置符号默认定时刷新周期（tick）。 */
+    public MenuBuilder update(int ticks) {
+        this.defaultUpdateTicks = Integer.valueOf(Math.max(0, ticks));
+        return this;
+    }
+
+    /** 设置声明式生命周期事件规格。 */
+    public MenuBuilder events(MenuEventSpec events) {
+        this.events = events;
+        return this;
+    }
+
+    /** 设置菜单默认参数表。 */
+    public MenuBuilder defaultArgs(Map<String, String> defaultArgs) {
+        if (defaultArgs == null || defaultArgs.isEmpty()) {
+            this.defaultArgs = null;
+        } else {
+            this.defaultArgs = new LinkedHashMap<String, String>(defaultArgs);
+        }
+        return this;
+    }
+
+    /** 设置会话 TTL（秒）。 */
+    public MenuBuilder sessionTtl(long seconds) {
+        if (seconds > 0L) {
+            this.sessionTtl = Long.valueOf(seconds);
+        }
+        return this;
     }
 
     /**
-     * 解析布局、回填槽位、跑完全部启动期校验，产出不可变的 {@link MenuDefinition}。
-     * <p>
-     * 由 {@code Menus.register} 调用一次。任何一条校验不过都抛 {@link MenuConfigException}——
-     * 菜单的错误全都属于「写错了」，越早报越省事。
-     *
-     * @param rows 实际使用的布局：模板写的，或配置文件覆盖后的那一份
+     * 是否将未声明的 {@code '.'} 视为纯空槽占位符（仅纯 YAML 菜单启用，避免影响既有 Java 模板校验）。
      */
+    public MenuBuilder allowUndefinedDotAsEmpty(boolean enabled) {
+        this.allowUndefinedDotAsEmpty = enabled;
+        return this;
+    }
+
+    // ---------- 构建 ----------
+
+    /** 用模板或构建器声明的布局构建（支持多布局）。 */
+    public MenuDefinition build(MenuTemplate template, MenuConfig config) {
+        if (this.layouts != null && !this.layouts.isEmpty()) {
+            return build(template, config, this.layouts);
+        }
+        List<String[]> templateLayouts = template.layouts();
+        if (templateLayouts != null && !templateLayouts.isEmpty()) {
+            return build(template, config, templateLayouts);
+        }
+        return build(template, config, template.layout());
+    }
+
+    /** 单布局构建入口（保持既有签名不变）。 */
     public MenuDefinition build(MenuTemplate template, MenuConfig config, String[] rows) {
-        LayoutParser.Result layout = LayoutParser.parse(rows, template.columns());
+        return build(template, config, Collections.singletonList(rows));
+    }
+
+    /**
+     * 多布局构建入口：解析全部布局页、叠加直接槽位、回填槽位、执行全部启动期校验，产出不可变 {@link MenuDefinition}。
+     */
+    public MenuDefinition build(MenuTemplate template, MenuConfig config, List<String[]> layoutPages) {
+        if (layoutPages == null || layoutPages.isEmpty()) {
+            throw new MenuConfigException("布局列表是空的：至少要有一个布局页");
+        }
+
+        MenuContainerType effectiveType = this.containerType != null
+                ? this.containerType
+                : (template.containerType() != null ? template.containerType() : MenuContainerType.CHEST);
+
+        // 收集显式直接槽位
+        Map<String, List<Integer>> directSlots = new LinkedHashMap<String, List<Integer>>();
+        for (SymbolState state : symbols.values()) {
+            if (!state.directSlots().isEmpty()) {
+                directSlots.put(state.symbol(), state.directSlots());
+            }
+        }
+
+        // 解析每一页布局并叠加直接槽位
+        List<LayoutParser.Result> parsedLayouts = new ArrayList<LayoutParser.Result>(layoutPages.size());
+        for (String[] pageRows : layoutPages) {
+            LayoutParser.Result parsed = effectiveType.isChest()
+                    ? LayoutParser.parse(pageRows, template.columns())
+                    : LayoutParser.parse(pageRows, effectiveType);
+            if (allowUndefinedDotAsEmpty && !symbols.containsKey(".")) {
+                parsed = LayoutParser.withoutSymbol(parsed, ".");
+            }
+            if (!directSlots.isEmpty()) {
+                parsed = LayoutParser.withDirectSlots(parsed, directSlots);
+            }
+            parsedLayouts.add(parsed);
+        }
 
         // 校验 5：单字符符号与多字符符号互为前缀
         LayoutParser.checkPrefixConflict(symbols.keySet());
 
-        // 校验 6：布局里每个符号都在 declare() 中声明过
-        for (String symbol : layout.slotsBySymbol().keySet()) {
-            if (!symbols.containsKey(symbol)) {
-                Slot first = layout.slotsBySymbol().get(symbol).get(0);
-                throw new MenuConfigException("符号 '" + symbol + "' 未声明（首次出现在第"
-                        + (first.row() + 1) + "行第" + (first.col() + 1) + "列）"
-                        + LayoutParser.suggest(symbol, symbols.keySet()));
+        // 校验 6：所有布局页中出现的每个符号都已声明
+        Set<String> appearedSymbols = new LinkedHashSet<String>();
+        for (LayoutParser.Result parsed : parsedLayouts) {
+            for (String symbol : parsed.slotsBySymbol().keySet()) {
+                if (!symbols.containsKey(symbol)) {
+                    Slot first = parsed.slotsBySymbol().get(symbol).get(0);
+                    throw new MenuConfigException("符号 '" + symbol + "' 未声明（首次出现在第"
+                            + (first.row() + 1) + "行第" + (first.col() + 1) + "列）"
+                            + LayoutParser.suggest(symbol, symbols.keySet()));
+                }
+                appearedSymbols.add(symbol);
             }
         }
 
-        // 校验 8 / 9：声明了但没出现在布局里 → 记 warning（便于临时隐藏按钮），不阻断
+        // 校验 8 / 9：声明了但没出现在任何布局页中 → 记 warning，不阻断
+        LayoutParser.Result primaryLayout = parsedLayouts.get(0);
         List<String> warnings = new ArrayList<String>();
         for (Map.Entry<String, SymbolState> entry : symbols.entrySet()) {
-            List<Slot> slots = layout.slotsBySymbol().get(entry.getKey());
-            if (slots == null) {
-                warnings.add("符号 '" + entry.getKey() + "' 声明了但没有出现在布局中，已忽略");
+            String sym = entry.getKey();
+            if (!appearedSymbols.contains(sym)) {
+                warnings.add("符号 '" + sym + "' 声明了但没有出现在布局中，已忽略");
                 continue;
             }
-            entry.getValue().slots(slots);
+            List<Slot> slotsInPrimary = primaryLayout.slotsBySymbol().get(sym);
+            entry.getValue().slots(slotsInPrimary == null ? Collections.<Slot>emptyList() : slotsInPrimary);
         }
 
-        // 分页符号的每页条数就是它占的格数（SymbolState.perPage 现算），因此没有「两个数对不对得上」这条校验；
-        // 唯一要拦的是「声明了分页却没落在布局里」——那会让它一页都铺不出来，上面的 warning 已经报了
-
-        // 校验 15／物品缺失：一个符号既没有静态物品也没有分页数据源 → 界面上那一格永远空着
+        // 校验 15／物品缺失：非 YAML 延迟合并符号既没有静态物品/帧/条件图标也没有分页数据源 → 记 warning
         for (SymbolState state : symbols.values()) {
-            if (state.items() == null && !state.isPaged()) {
+            if (!state.isYamlDeclared() && !state.hasVisual()) {
                 warnings.add("符号 '" + state.symbol() + "' 既没有 of(...) 也没有 pageItems(...)，"
                         + "它的槽位会留空");
             }
@@ -197,17 +357,73 @@ public final class MenuBuilder {
                     + "允许整理时玩家可能正在拖一叠物品，重画会把光标上的那一叠弄丢");
         }
 
-        return new MenuDefinition(template, layout, symbols, filler, interaction, delayedRefresh,
-                openHandler, closeHandler, warnings, config);
+        List<String> effectiveTitles = this.titleFrames != null ? this.titleFrames : template.titleFrames();
+        String effectiveBedrockTitle = this.bedrockTitle != null ? this.bedrockTitle : template.bedrockTitle();
+        MenuBackground effectiveBackground = this.background != null ? this.background : template.background();
+        int effectiveTitleUpdate = this.titleUpdateTicks != null
+                ? this.titleUpdateTicks.intValue() : template.titleUpdateTicks();
+        int effectiveDefaultUpdate = this.defaultUpdateTicks != null
+                ? this.defaultUpdateTicks.intValue() : template.defaultUpdateTicks();
+        MenuEventSpec effectiveEvents = MenuEventSpec.merge(template.events(), this.events);
+        Map<String, String> effectiveArgs = mergeArgs(template.defaultArgs(), this.defaultArgs);
+        long effectiveTtl = resolveSessionTtl(template, config, this.sessionTtl);
+
+        return new MenuDefinition(
+                template,
+                effectiveType,
+                parsedLayouts,
+                symbols,
+                filler,
+                interaction,
+                delayedRefresh,
+                openHandler,
+                closeHandler,
+                warnings,
+                config,
+                effectiveTitles,
+                effectiveBedrockTitle,
+                effectiveBackground,
+                effectiveTitleUpdate,
+                effectiveDefaultUpdate,
+                effectiveEvents,
+                effectiveArgs,
+                effectiveTtl);
     }
 
-    /**
-     * 声明过的符号，按声明顺序。
-     * <p>
-     * {@code build(...)} 之前就要能读到它：配置文件里的 {@code layout} 得先知道「能用哪些符号」
-     * 才能校验，而读文件必须排在解析布局之前。
-     */
+    private static Map<String, String> mergeArgs(Map<String, String> base, Map<String, String> override) {
+        boolean hasBase = base != null && !base.isEmpty();
+        boolean hasOverride = override != null && !override.isEmpty();
+        if (!hasBase && !hasOverride) {
+            return Collections.emptyMap();
+        }
+        Map<String, String> merged = new LinkedHashMap<String, String>();
+        if (hasBase) {
+            merged.putAll(base);
+        }
+        if (hasOverride) {
+            merged.putAll(override);
+        }
+        return merged;
+    }
+
+    private static long resolveSessionTtl(MenuTemplate template, MenuConfig config, Long builderTtl) {
+        if (builderTtl != null && builderTtl.longValue() > 0L) {
+            return builderTtl.longValue();
+        }
+        if (config != null && config.sessionTtl() > 0L) {
+            return config.sessionTtl();
+        }
+        long templateTtl = template.sessionTtl();
+        return templateTtl > 0L ? templateTtl : 1800L;
+    }
+
+    /** 声明过的符号，按声明顺序。 */
     public Map<String, SymbolState> symbols() {
         return symbols;
+    }
+
+    /** 当前构建器生效的容器类型（未设置时返回 {@code null}）。 */
+    public MenuContainerType containerType() {
+        return containerType;
     }
 }

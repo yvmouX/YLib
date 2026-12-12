@@ -1,5 +1,11 @@
 package cn.yvmou.ylib.menu;
 
+import cn.yvmou.ylib.menu.spi.MenuBackground;
+
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+
 /**
  * 一个菜单模板：**布局 + 声明**，就这两件事。
  *
@@ -42,14 +48,6 @@ package cn.yvmou.ylib.menu;
  * 注册时解析布局、执行声明、跑完全部校验，产出一个**不可变**的 {@code MenuDefinition} 全局复用。
  * 由此推出一条硬约束：<b>「按玩家不同」只能写在 {@code ph()} / {@code visible()} / {@code onClick()}
  * 内部，不能写在 {@code declare()} 的 {@code if} 分支里</b>——后者在注册期就定型了，之后永远不变。
- * <p>
- * 与之配套的是渲染：每次 {@code open()} / {@code refresh()} 都求值占位符、重新构造
- * {@code ItemStack}，因此动态数值永远是新的。
- *
- * <h2>为什么模板是接口，而 {@code open()} 是 default 方法</h2>
- * {@link #layout()} 是实例方法（模板可以持有 Service 依赖），因此模板本来就是「一个实例」；
- * {@link #open} 在本实例已被 {@code Menus.register} 注册过时可用。把注册与打开分成两步，
- * 是为了让「解析校验」有唯一的、发生在启动期的入口——那正是本 API 最重要的一条保证。
  */
 public interface MenuTemplate {
 
@@ -78,20 +76,69 @@ public interface MenuTemplate {
         return getClass().getName();
     }
 
+    /** 容器类型；默认为 {@link MenuContainerType#CHEST}。 */
+    default MenuContainerType containerType() {
+        return MenuContainerType.CHEST;
+    }
+
     /** 每行格数；箱子界面固定 9，改成别的值只用于自测布局解析。 */
     default int columns() {
         return 9;
     }
 
     /**
-     * 标题模板：支持 {@code &} 色码与 {@code {占位符}}。
-     * <p>
-     * 标题在容器创建时定稿（原版做不到打开后改标题），而容器是**每次打开**新建的，
-     * 因此这里的占位符按「打开时」求值是可行的——需要按玩家变的标题（玩家名、当前页码）
-     * 必须走 {@code Menus.open(template, viewer, titleVars)} 提供的取值，而不是在里面读自己的字段。
+     * 多布局页列表；默认仅包含单页 {@link #layout()}。
+     */
+    default List<String[]> layouts() {
+        return Collections.singletonList(layout());
+    }
+
+    /**
+     * 标题模板：支持 MiniMessage、{@code &} 色码与 {@code {占位符}}。
      */
     default String title() {
         return "";
+    }
+
+    /** 标题动画帧列表；默认仅包含单帧 {@link #title()}。 */
+    default List<String> titleFrames() {
+        String single = title();
+        return single == null ? Collections.<String>emptyList() : Collections.singletonList(single);
+    }
+
+    /** 基岩版客户端回退标题；{@code null} 表示沿用普通标题（跳过位图底板）。 */
+    default String bedrockTitle() {
+        return null;
+    }
+
+    /** 菜单位图底板规格（交由 {@link cn.yvmou.ylib.menu.spi.MenuTitleDecorator} 拼接）；默认 {@code null}。 */
+    default MenuBackground background() {
+        return null;
+    }
+
+    /** 标题定时刷新周期（tick）；{@code <= 0} 表示不自动刷新。 */
+    default int titleUpdateTicks() {
+        return 0;
+    }
+
+    /** 符号默认定时刷新周期（tick）；{@code <= 0} 表示不自动轮询。 */
+    default int defaultUpdateTicks() {
+        return 0;
+    }
+
+    /** 菜单声明式生命周期事件规格；默认空规格。 */
+    default MenuEventSpec events() {
+        return MenuEventSpec.EMPTY;
+    }
+
+    /** 菜单默认参数表（可被 {@code Menus.open(..., args)} 或 {@code open_menu} 覆盖）。 */
+    default Map<String, String> defaultArgs() {
+        return Collections.emptyMap();
+    }
+
+    /** 会话 TTL（秒），默认 1800 秒（30 分钟）。 */
+    default long sessionTtl() {
+        return 1800L;
     }
 
     /**

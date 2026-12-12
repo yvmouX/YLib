@@ -2,22 +2,33 @@ package cn.yvmou.ylib.menu.internal;
 
 import cn.yvmou.ylib.menu.ActionKind;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 /**
  * 一条声明式动作：yml 里 {@code actions} 列表的一项。
  * <p>
- * 参数只有一个（{@code text} / {@code command} / {@code menu}），这是刻意的：
- * 动作 DSL 越丰富，要维护的安全边界与文档越多，而「发消息 / 执行命令 / 开菜单 / 翻页 / 关闭 / 刷新」
- * 这几样已经覆盖了服主改配置时的绝大多数诉求。真要做复杂逻辑，那本来就该写代码。
+ * 保留既有 {@link #ActionSpec(ActionKind, String, int)} 构造与 {@link #kind()} / {@link #argument()} / {@link #line()}
+ * 签名，并可选携带完整参数表 {@link #params()} 以支持多参数动作。
  */
 public final class ActionSpec {
 
     private final ActionKind kind;
     private final String argument;
+    private final Map<String, Object> params;
     private final int line;
 
     public ActionSpec(ActionKind kind, String argument, int line) {
+        this(kind, argument, null, line);
+    }
+
+    public ActionSpec(ActionKind kind, String argument, Map<String, Object> params, int line) {
         this.kind = kind;
         this.argument = argument;
+        this.params = (params == null || params.isEmpty())
+                ? Collections.<String, Object>emptyMap()
+                : Collections.unmodifiableMap(new LinkedHashMap<String, Object>(params));
         this.line = line;
     }
 
@@ -25,9 +36,14 @@ public final class ActionSpec {
         return kind;
     }
 
-    /** 参数值；{@link ActionKind#CLOSE} 这类无参动作返回 {@code null}。 */
+    /** 主参数值；{@link ActionKind#CLOSE} 这类无参动作返回 {@code null}。 */
     public String argument() {
         return argument;
+    }
+
+    /** 扩展参数表（无扩展参数时为空只读 Map）。 */
+    public Map<String, Object> params() {
+        return params;
     }
 
     /** 它在 yml 里的行号，用于报错与日志（0 表示不知道）。 */

@@ -1,20 +1,18 @@
 package cn.yvmou.ylib.menu;
 
+import cn.yvmou.ylib.menu.action.ActionPipeline;
 import cn.yvmou.ylib.menu.internal.SymbolState;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.plugin.Plugin;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 点击发生时的 {@link MenuContext}：与渲染期的 {@code MenuView} 实现同一个接口，但多了
- * 「被点的是哪一格、怎么点的、原始事件是什么」。
- * <p>
- * 两处共用同一个接口是刻意的——使用者只学一套 {@code ctx} 的方法，占位符里能读的东西
- * 点击回调里照样能读（{@code session()}、{@code page()} 这些在两边都成立）。
- * <p>
- * 「当前符号」由派发层在调用回调前设好：点击落在哪一格，那一格的符号就是当前符号。
+ * 「被点的是哪一格、怎么点的、热键下标、命中的条件态图标与原始事件」。
  */
 public final class ClickContext implements MenuContext {
 
@@ -23,14 +21,21 @@ public final class ClickContext implements MenuContext {
     private final ClickType clickType;
     private final Slot slot;
     private final SymbolState symbol;
+    private final MenuIconState iconState;
 
     public ClickContext(MenuView view, InventoryClickEvent event, ClickType clickType, Slot slot,
                         SymbolState symbol) {
+        this(view, event, clickType, slot, symbol, null);
+    }
+
+    public ClickContext(MenuView view, InventoryClickEvent event, ClickType clickType, Slot slot,
+                        SymbolState symbol, MenuIconState iconState) {
         this.view = view;
         this.event = event;
         this.clickType = clickType;
         this.slot = slot;
         this.symbol = symbol;
+        this.iconState = iconState;
     }
 
     @Override
@@ -60,7 +65,7 @@ public final class ClickContext implements MenuContext {
 
     @Override
     public List<Slot> symbolSlots() {
-        return symbol == null ? Collections.<Slot>emptyList() : symbol.slots();
+        return symbol == null ? Collections.<Slot>emptyList() : view.slotsOf(symbol);
     }
 
     @Override
@@ -75,7 +80,7 @@ public final class ClickContext implements MenuContext {
 
     @Override
     public void page(int page) {
-        view.session().page(page);
+        view.page(page);
     }
 
     @Override
@@ -93,13 +98,53 @@ public final class ClickContext implements MenuContext {
         return view.pageCountOf(symbol);
     }
 
+    @Override
+    public Map<String, String> args() {
+        return view.args();
+    }
+
+    @Override
+    public String arg(String key) {
+        return view.arg(key);
+    }
+
+    @Override
+    public String arg(String key, String fallback) {
+        return view.arg(key, fallback);
+    }
+
+    @Override
+    public int layoutIndex() {
+        return view.layoutIndex();
+    }
+
+    @Override
+    public int layoutCount() {
+        return view.layoutCount();
+    }
+
+    @Override
+    public int hotbarButton() {
+        return event == null ? -1 : event.getHotbarButton();
+    }
+
+    @Override
+    public Plugin plugin() {
+        return view.plugin();
+    }
+
+    @Override
+    public String resolveText(String raw) {
+        return view.resolveTextForSymbol(raw, symbol);
+    }
+
     /** 槽位 → 页内下标。分页条目的全局下标是 {@code page() * perPage() + indexInSymbol(slot)}。 */
     @Override
     public int indexInSymbol(Slot target) {
         if (symbol == null || target == null) {
             return -1;
         }
-        List<Slot> slots = symbol.slots();
+        List<Slot> slots = view.slotsOf(symbol);
         for (int index = 0; index < slots.size(); index++) {
             if (slots.get(index).index() == target.index()) {
                 return index;
@@ -113,8 +158,29 @@ public final class ClickContext implements MenuContext {
         return symbol;
     }
 
-    /** 这一格注册的点击回调；{@code null} 表示没注册。 */
+    /** 本次渲染命中的多态条件态图标；非条件态符号时为 {@code null}。 */
+    public MenuIconState iconState() {
+        return iconState;
+    }
+
+    /**
+     * 解析这一格的点击回调：优先检查渲染命中的 {@link MenuIconState#actions()}，
+     * 未命中时回落至符号级回调与路由；均无命中返回 {@code null}。
+     */
     public ClickHandler handler() {
-        return symbol == null ? null : symbol.resolve(slot, clickType);
+        final int hotbar = hotbarButton();
+        final Plugin owner = plugin();
+        if (iconState != null && iconState.hasActions()) {
+            final ActionPipeline pipeline = iconState.actions().resolve(clickType, hotbar);
+            if (pipeline != null && !pipeline.isEmpty()) {
+                return new ClickHandler() {
+                    @Override
+                    public void handle(Slot clickedSlot, MenuContext ctx) {
+                        pipeline.run(owner, ctx);
+                    }
+                };
+            }
+        }
+        return symbol == null ? null : symbol.resolve(slot, clickType, hotbar, owner);
     }
 }

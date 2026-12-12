@@ -1,9 +1,14 @@
 package cn.yvmou.ylib.menu;
 
+import cn.yvmou.ylib.menu.spi.MenuSpiRegistry;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.plugin.Plugin;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 回调上下文：点击回调、占位符求值、{@code visible()} 判断都用它。
@@ -73,4 +78,94 @@ public interface MenuContext {
      * 分页条目的全局下标是 {@code page() * perPage() + indexInSymbol(slot)}。
      */
     int indexInSymbol(Slot slot);
+
+    // ---------- Menu v2 上下文扩展（参数 / 多布局 / 热键 / 插件归属 / 统一文本展开） ----------
+
+    /** 打开菜单时传入（或菜单默认声明）的只读参数表。 */
+    default Map<String, String> args() {
+        return Collections.emptyMap();
+    }
+
+    /** 取指定参数值；不存在时返回 {@code null}。 */
+    default String arg(String key) {
+        return arg(key, null);
+    }
+
+    /** 取指定参数值；不存在时返回 {@code fallback}。 */
+    default String arg(String key, String fallback) {
+        if (key == null) {
+            return fallback;
+        }
+        Map<String, String> current = args();
+        if (current == null) {
+            return fallback;
+        }
+        String value = current.get(key);
+        return value == null ? fallback : value;
+    }
+
+    /** 当前所在多布局页下标，0 起。 */
+    default int layoutIndex() {
+        return 0;
+    }
+
+    /** 菜单总布局页数（单布局菜单返回 1）。 */
+    default int layoutCount() {
+        return 1;
+    }
+
+    /** 数字快捷键（0..8）；非数字键点击或渲染期返回 {@code -1}。 */
+    default int hotbarButton() {
+        InventoryClickEvent clickEvent = event();
+        return clickEvent == null ? -1 : clickEvent.getHotbarButton();
+    }
+
+    /** 当前菜单归属的宿主插件；离线或无归属时返回 {@code null}。 */
+    default Plugin plugin() {
+        return null;
+    }
+
+    /**
+     * 统一展开文本中的菜单内置占位符（{@code {player}} / {@code {page}} / {@code {pages}} /
+     * {@code {layout}} / {@code {layouts}} / {@code {meta.*}} / {@code {arg.*}}）与外部 SPI 占位符。
+     */
+    default String resolveText(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return raw;
+        }
+        String resolved = raw;
+        if (resolved.indexOf('{') >= 0) {
+            Map<String, String> vars = new LinkedHashMap<String, String>();
+            Player viewer = viewer();
+            if (viewer != null && viewer.getName() != null) {
+                vars.put("player", viewer.getName());
+            }
+            vars.put("page", String.valueOf(page() + 1));
+            int pages = pageCount();
+            vars.put("pages", pages > 0 ? String.valueOf(pages) : "?");
+            vars.put("layout", String.valueOf(layoutIndex() + 1));
+            vars.put("layouts", String.valueOf(Math.max(1, layoutCount())));
+
+            MenuSession currentSession = session();
+            if (currentSession != null) {
+                for (String key : currentSession.keys()) {
+                    Object value = currentSession.get(key);
+                    if (value != null) {
+                        vars.put("meta." + key, String.valueOf(value));
+                    }
+                }
+            }
+            Map<String, String> currentArgs = args();
+            if (currentArgs != null && !currentArgs.isEmpty()) {
+                for (Map.Entry<String, String> entry : currentArgs.entrySet()) {
+                    if (entry.getKey() != null && entry.getValue() != null) {
+                        vars.put("arg." + entry.getKey(), entry.getValue());
+                        vars.putIfAbsent(entry.getKey(), entry.getValue());
+                    }
+                }
+            }
+            resolved = Placeholders.apply(resolved, vars);
+        }
+        return MenuSpiRegistry.resolvePlaceholders(plugin(), viewer(), resolved, this);
+    }
 }
